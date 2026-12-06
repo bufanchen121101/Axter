@@ -8,7 +8,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
+import frb.axeron.manager.ui.glass.blur
+import frb.axeron.manager.ui.glass.drawBackdrop
+import frb.axeron.manager.ui.theme.LocalGlassBackdrop
 import frb.axeron.manager.ui.theme.LocalGlassEdgeEnabled
+import frb.axeron.manager.ui.theme.axPressScale
 
 /**
  * AxManagerD 的卡片外壳：与 Material3 的 `ElevatedCard` 同名、同参数（额外多一个 [withGlassEdge]），
@@ -41,7 +45,7 @@ fun ElevatedCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     androidx.compose.material3.ElevatedCard(
-        modifier = if (withGlassEdge) modifier.glassEdge(shape) else modifier,
+        modifier = if (withGlassEdge) modifier.cardGlass(shape).glassEdge(shape) else modifier,
         shape = shape,
         colors = colors,
         elevation = glassSurfaceElevation(elevation),
@@ -63,12 +67,39 @@ fun ElevatedCard(
 ) {
     androidx.compose.material3.ElevatedCard(
         onClick = onClick,
-        modifier = if (withGlassEdge) modifier.glassEdge(shape) else modifier,
+        // 按下回弹：挂在最外层 modifier 上，只作用于绘制，不改任何尺寸与颜色。
+        // enabled 为 false 的卡片会自动跳过，行为与原样一致。
+        modifier = (if (withGlassEdge) modifier.cardGlass(shape).glassEdge(shape) else modifier)
+            .axPressScale(enabled = enabled),
         enabled = enabled,
         shape = shape,
         colors = colors,
         elevation = glassSurfaceElevation(elevation),
         content = content,
+    )
+}
+
+/**
+ * 卡片毛玻璃：把 [LocalGlassBackdrop]（背景图图层）按卡片形状采样进来并做轻微模糊，
+ * 画在卡片自己的半透明白底**之下** →「薄白纱 + 磨砂」观感。
+ *
+ * 采样源由 `AxActivity` 提供：只有「自定义背景」开启且背景图可用时才非空；
+ * 为 null 时本函数直接返回 `this`，**不产生任何绘制影响**（未开启时外观逐像素不变）。
+ *
+ * 模糊半径取 4dp（与示例页的默认档一致），只柔化卡片背后的背景细节，不碰卡片内容。
+ * API 31 以下没有 RenderEffect，库内会跳过模糊，采样层仍会绘制（半透明玻璃观感），不会崩。
+ */
+@Composable
+private fun Modifier.cardGlass(shape: Shape): Modifier {
+    val backdrop = LocalGlassBackdrop.current ?: return this
+    return drawBackdrop(
+        backdrop = backdrop,
+        shape = { shape },
+        effects = { blur(4.dp.toPx()) },
+        // 不要液态玻璃那套边缘高光/投影：卡片只做「磨砂 + 细描边」
+        highlight = null,
+        shadow = null,
+        innerShadow = null,
     )
 }
 
@@ -92,16 +123,18 @@ fun ElevatedCard(
  * 这样按下 / 悬停 / 拖拽等状态也不会再冒出阴影。
  */
 @Composable
+@Suppress("UNUSED_PARAMETER")
 private fun glassSurfaceElevation(fallback: CardElevation): CardElevation =
-    if (!LocalGlassEdgeEnabled.current) {
-        fallback
-    } else {
-        CardDefaults.cardElevation(
-            defaultElevation = 0.dp,
-            pressedElevation = 0.dp,
-            focusedElevation = 0.dp,
-            hoveredElevation = 0.dp,
-            draggedElevation = 0.dp,
-            disabledElevation = 0.dp
-        )
-    }
+    // 【平铺化】不再区分是否开启自定义背景：卡片一律不带阴影。
+    // 原因：用户反馈「每个卡片都有凸起的边框，看上去不平整」——
+    // Material3 ElevatedCard 默认 ContainerElevation = Level1（1dp 阴影），
+    // 深色主题下会在卡片四周形成一圈明暗过渡，看起来像一圈凸起的边。
+    // 这里把六态阴影全部压成 0，卡片变成纯色平面，配合 glassEdge 的单层细描边收边。
+    CardDefaults.cardElevation(
+        defaultElevation = 0.dp,
+        pressedElevation = 0.dp,
+        focusedElevation = 0.dp,
+        hoveredElevation = 0.dp,
+        draggedElevation = 0.dp,
+        disabledElevation = 0.dp
+    )

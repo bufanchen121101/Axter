@@ -4,7 +4,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import frb.axeron.api.core.AxeronSettings
-import frb.axeron.manager.BuildConfig
 
 /**
  * AI 相关配置的持久化存储（基于 AxeronSettings.getPreferences()）。
@@ -12,7 +11,7 @@ import frb.axeron.manager.BuildConfig
  * 覆盖：
  * - 微型分析模型（规则引擎）开关
  * - 本地模型：导入路径、系列配置开关
- * - 云端模型：官方默认开关、提供商、网址、API Key、模型名
+ * - 云端模型：提供商、网址、API Key、模型名（1.5.0 起唯一来源）
  *
  * 说明：属性暴露为只读读值，写操作统一走 setXxx 方法并在内部持久化到 SharedPreferences。
  */
@@ -104,44 +103,30 @@ object AIConfigStore {
     }
 
     // ============ 云端模型 ============
-    /** 是否使用官方默认 AI（关 -> 用户自定义） */
-    private var _useOfficialAi by mutableStateOf(
-        prefs.getBoolean(KEY_USE_OFFICIAL, true)
-    )
-    val useOfficialAi: Boolean get() = _useOfficialAi
+    /**
+     * 【1.5.0 协议开源化】免费官方云端 AI 已全部移除。
+     *
+     * 唯一保留的官方链路是「制作模块左下角的识图」（官方视觉模型，见 [visionUseOfficial]）。
+     * 本属性与 setter 只为兼容既有调用点而保留：官方聊天路由已不存在，读值恒为 false。
+     */
+    val useOfficialAi: Boolean get() = false
 
-    fun setUseOfficialAi(v: Boolean) {
-        _useOfficialAi = v
-        prefs.edit().putBoolean(KEY_USE_OFFICIAL, v).apply()
-    }
+    fun setUseOfficialAi(v: Boolean) {}
 
     /**
-     * 【1.4.1】总开关：是否使用用户自己填的 API 密钥。
+     * 【1.5.0】所有 AI 功能统一使用用户自己填的 API 密钥。
      *
-     * 口径（按需求定稿）：
-     *  - 开启且「网址 + Key」齐全 → **全局**所有 AI 功能都用自定义模型；
-     *  - 关闭 → 走官方默认 AI：制作模块用「制作模块页选择的模型」，
-     *    其他界面用「对话页选择的模型」；
-     *  - 官方不可用时才回退内置 NVIDIA 直连。
+     * 旧版本这里是「官方默认 / 自定义」的总开关；官方聊天链路删除后开关失去意义，读值恒为 true。
+     * 真正决定可用性的是 [hasCustomCloudConfig]（网址 + Key 是否齐全）。
      */
-    private var _useCustomKey by mutableStateOf(
-        prefs.getBoolean(
-            KEY_USE_CUSTOM_KEY,
-            // 迁移默认值：老用户若早已填好「网址 + Key」，视为已确认使用自定义密钥
-            !prefs.getString(KEY_CLOUD_ENDPOINT, "").isNullOrBlank() &&
-                !prefs.getString(KEY_CLOUD_API_KEY, "").isNullOrBlank(),
-        )
-    )
-    val useCustomKey: Boolean get() = _useCustomKey
-    fun setUseCustomKey(v: Boolean) {
-        _useCustomKey = v
-        prefs.edit().putBoolean(KEY_USE_CUSTOM_KEY, v).apply()
-    }
+    val useCustomKey: Boolean get() = true
 
-    /** 「其他界面」选择的模型（官方链路下使用；自定义密钥开启时被 cloudModelName 覆盖）。 */
+    fun setUseCustomKey(v: Boolean) {}
+
+    /** 「其他界面」选择的模型（缺省时沿用用户自定义配置的模型名，不再有内置默认模型）。 */
     private var _generalModel by mutableStateOf(prefs.getString(KEY_GENERAL_MODEL, "").orEmpty())
     val generalModel: String
-        get() = _generalModel.takeIf { it.isNotBlank() } ?: GENERAL_AI_MODEL
+        get() = _generalModel
     fun setGeneralModel(v: String) {
         _generalModel = v.trim()
         prefs.edit().putString(KEY_GENERAL_MODEL, _generalModel).apply()
@@ -200,10 +185,10 @@ object AIConfigStore {
     // ============ 对话参数（v1.4.1 新增，参考 Operit 的模型参数设置） ============
 
     /**
-     * 历史消息条数上限（0 = 自动：官方 6 条、自定义 20 条）。
+     * 历史消息条数上限（0 = 自动，默认保留最近 20 条）。
      *
-     * 为什么可调：官方免费模型对上下文长度极敏感，历史越长 token 越容易超限，
-     * 表现为「第一轮正常、第二轮开始失败」。用户可调小来换取稳定性。
+     * 为什么可调：历史越长，输入 token 越容易超出上游上下文上限而被截断或报错；
+     * 用户可调小来换取稳定与省费。
      */
     private var _chatHistoryLimit by mutableStateOf(
         prefs.getInt(KEY_CHAT_HISTORY_LIMIT, 0)
@@ -374,14 +359,12 @@ object AIConfigStore {
     private var _visionUseOfficial by mutableStateOf(prefs.getBoolean(KEY_VISION_USE_OFFICIAL, true))
     val visionUseOfficial: Boolean get() = _visionUseOfficial
     fun setVisionUseOfficial(v: Boolean) {
-        // 【1.4.9】nemotron 视觉辅助受「官方默认 AI」联动：官方 AI 关闭时不允许打开。
-        // 存档值不改写：重新打开官方默认 AI 后，用户原来的选择自动恢复。
-        if (v && !useOfficialAi) return
+        // 【1.5.0】官方聊天链路已移除，识图是唯一保留的官方能力，不再受任何总开关联动。
         _visionUseOfficial = v
         prefs.edit().putBoolean(KEY_VISION_USE_OFFICIAL, v).apply()
     }
     /** 自定义识图提供商（与 cloudProviders 同口径）。 */
-    private var _visionProvider by mutableStateOf(prefs.getString(KEY_VISION_PROVIDER, "官方默认 AI") ?: "官方默认 AI")
+    private var _visionProvider by mutableStateOf(prefs.getString(KEY_VISION_PROVIDER, "OpenAI") ?: "OpenAI")
     val visionProvider: String get() = _visionProvider
     fun setVisionProvider(v: String) {
         _visionProvider = v
@@ -948,9 +931,8 @@ object AIConfigStore {
     private const val KEY_TOOL_FIND = "ai_tool_find"
 
 
-    /** 云端可选的提供商列表（参考 Operit） */
+    /** 云端可选的提供商列表（参考 Operit）；【1.5.0】不再有「官方默认 AI」项。 */
     val cloudProviders = listOf(
-        "官方默认 AI",
         "OpenAI",
         "Anthropic (Claude)",
         "Google (Gemini)",
@@ -966,253 +948,90 @@ object AIConfigStore {
         "自定义",
     )
 
-    // ============ 官方默认 AI（经中转站，设备序列号密钥） ============
+    // ============ 官方云端（仅识图保留，经中转站 + 设备密钥） ============
     /**
-     * 官方默认服务的固定配置（OpenAI 兼容接口）。
+     * 官方中转站的 chat/completions 端点。
      *
-     * 【v1.4.0 链路切换】不再直连 NVIDIA，改走中转站（Cloudflare Worker）：
-     * - 聊天端点 = 中转站地址 + 隐藏入口前缀（ENTRY_PREFIX） + /v1/chat/completions；
-     * - 鉴权 = 中转站「当日动态密钥」（日钥，每日轮换、任一时刻 2 把可用），
-     *   运行期由 frb.axeron.manager.ai.axkey.AxKeyProvider 用构建期注入的访问
-     *   密码（AXKEY_PASS）换取，不在包内固化；
-     * - 模型可选（快速 / 慢速 / 小模型三档，见 officialModelGroups），默认 gpt-oss-20b。
-     *
-     * 【历史】切换前直连 NIM：原模型 `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning`
-     * 在 NIM 上持续返回 503 `ResourceExhausted: Worker local total request limit
-     * reached (49/16)`，实测（2026-10-03）无法使用；后换为实测稳定的
-     * `openai/gpt-oss-20b`（开源 20B，不传 max_tokens 的默认请求下 content 即为
-     * 最终答案，finish_reason=stop）。
+     * 【1.5.0 协议开源化】聊天类免费官方 AI 已全部移除；本端点现在**只**被
+     * [VisionService] 的「官方识图」使用（模型固定 [OFFICIAL_VISION_MODEL]），
+     * 鉴权由 [frb.axeron.manager.ai.axkey.AxKeyProvider] 按设备下发密钥提供。
      */
-    const val OFFICIAL_AI_ENDPOINT = "Your link"
+    const val OFFICIAL_AI_ENDPOINT = "https://ai-relay-9rw.pages.dev/2a20a119/v1/chat/completions"
 
     /** 设备注册：校验结果、序列号与参考值一致时，服务端才下发设备密钥。 */
-    const val OFFICIAL_AI_DEVICE_URL = "Your link"
+    const val OFFICIAL_AI_DEVICE_URL = "https://ai-relay-9rw.pages.dev/2a20a119/v1/device/register"
     /** 查询当前设备的本月额度与剩余 tokens。 */
-    const val OFFICIAL_AI_DEVICE_QUOTA_URL = "Your link"
-    /** 旧日钥端点仅保留给旧版本兼容；服务端默认已关闭。 */
-    const val OFFICIAL_AI_AXKEY_URL = "Your link"
-
-    /** 官方模型默认值（未选择时使用；也是「小模型」档的模型）。 */
-    const val OFFICIAL_AI_MODEL = "openai/gpt-oss-20b"
-    const val OFFICIAL_AI_PROVIDER = "英伟达 (NVIDIA)"
-
-    // ---------- 官方模型选择（快速 / 慢速 / 小模型 三档） ----------
-    /** 官方模型选项：value = 请求时发送给中转站的模型名；displayName = 界面显示名。 */
-    data class OfficialModelOption(val value: String, val displayName: String)
-
-    /** 官方模型分组（标题 + 选项列表）。 */
-    data class OfficialModelGroup(val title: String, val options: List<OfficialModelOption>)
-
+    const val OFFICIAL_AI_DEVICE_QUOTA_URL = "https://ai-relay-9rw.pages.dev/2a20a119/v1/device/quota"
     /**
-     * 官方模型分组数据（供「官方模型」选择弹窗使用）。
+     * 【1.5.0】AI 用途分流枚举。
      *
-     * 分档依据（实测）：快速档在中转站 / NVIDIA 免费层首响较快；慢速档为推理型 / 大装载
-     * 模型（kimi-k3 每次约 190~230s 装载实例）；小模型档为轻量 20B 模型（默认使用）。
-     *
-     * 注意：`kimi-k3` 必须保持这个「短名」形态——中转站的别名归一化
-     * （MODEL_ALIASES：kimi-k3 -> moonshotai/kimi-k3）与慢档优化链
-     * （SLOW_HEDGE_MODELS 等）按短名匹配。
-     */
-    val officialModelGroups: List<OfficialModelGroup> = listOf(
-        OfficialModelGroup(
-            title = "快速模型",
-            options = listOf(
-                OfficialModelOption("z-ai/glm-5.3-flash", "GLM-5.3 Flash"),
-                OfficialModelOption("nvidia/nemotron-3-ultra-550b-a55b", "Nemotron-3 Ultra"),
-                // 中转站第二上游（x-relay-upstream: amd，2026-10-23 实测可用）。
-                // 2026-10-24 按要求从「慢速模型」移到「快速模型」：只此一条，不要重复添加。
-                OfficialModelOption("DeepSeek-V4-Flash", "DeepSeek-V4-Flash"),
-            ),
-        ),
-        OfficialModelGroup(
-            title = "慢速模型",
-            options = listOf(
-                OfficialModelOption("deepseek-ai/deepseek-v4.1-flash", "DeepSeek-V4.1 Flash"),
-                // Kimi K3 已于 2026-10-15 上游 EOL，中转站目录里已无 kimi/moonshot，
-                // 老客户端请求会被别名改写到 DeepSeek-V4-Flash，因此不再作为可选项。
-            ),
-        ),
-        OfficialModelGroup(
-            title = "小模型",
-            options = listOf(
-                OfficialModelOption("openai/gpt-oss-20b", "GPT-OSS-20B"),
-            ),
-        ),
-    )
-
-    private var _officialModelName by mutableStateOf(
-        prefs.getString(KEY_OFFICIAL_MODEL, OFFICIAL_AI_MODEL) ?: OFFICIAL_AI_MODEL
-    )
-
-    /** 当前官方模型（用户在「官方模型」弹窗中选择；默认 [OFFICIAL_AI_MODEL]）。 */
-    val officialModelName: String get() = _officialModelName
-
-    fun setOfficialModelName(v: String) {
-        _officialModelName = v
-        prefs.edit().putString(KEY_OFFICIAL_MODEL, v).apply()
-    }
-
-    /** 把模型 ID 映射为用户可读的显示名（找不到则原样返回）。 */
-    fun officialModelDisplayName(model: String = officialModelName): String =
-        officialModelGroups.asSequence()
-            .flatMap { it.options.asSequence() }
-            .firstOrNull { it.value == model }
-            ?.displayName ?: modelDisplayName(model)
-
-    /**
-     * 官方默认 AI 的 API Key（直连 NIM 时代的静态密钥）。
-     *
-     * 【v1.4.0 起不再参与官方请求】官方链路已改走中转站 + 动态日钥（见 [AXKEY_PASS]），
-     * 本常量保留仅为历史兼容（构建注入机制不变，CI 侧可继续携带或移除）。
-     *
-     * 【不再硬编码】密钥由构建期注入（见 manager/build.gradle.kts 的
-     * `officialAiKeyBlob()` -> BuildConfig.OFFICIAL_AI_KEY_BLOB）：
-     *   - 源码与 git 仓库内没有明文；
-     *   - APK 的 dex 里只有 XOR+十六进制混淆后的字节，`strings` 无法直接提取；
-     *   - 未注入（未配置 CI Secret/Variable 且本地未写 local.properties）时为空串。
-     */
-    val OFFICIAL_AI_API_KEY: String by lazy { decodeOfficialAiKey(BuildConfig.OFFICIAL_AI_KEY_BLOB) }
-
-    /** 官方默认 AI（直连时代）密钥是否已注入（历史兼容保留，不参与运行时判定）。 */
-    val officialAiKeyAvailable: Boolean get() = OFFICIAL_AI_API_KEY.isNotBlank()
-
-    /**
-     * 官方默认 AI（v1.4.0 起）的「访问密码」（AXKEY_PASS）。
-     *
-     * 与 OFFICIAL_AI_API_KEY 的区别：这是中转站的「换钥密码」，不是上游 API Key。
-     * 运行期由 frb.axeron.manager.ai.axkey.AxKeyProvider 用它向中转站换取
-     * 「当日动态密钥」（日钥），日钥才用于聊天请求的鉴权。
-     * 同样由构建期注入 + XOR/hex 混淆（见 manager/build.gradle.kts 的
-     * `axkeyPassBlob()` -> BuildConfig.AXKEY_PASS_BLOB）。
-     */
-    val AXKEY_PASS: String by lazy { decodeAxkeyPass(BuildConfig.AXKEY_PASS_BLOB) }
-
-    /** 官方默认 AI（中转站）是否可用；设备注册不再依赖包内访问密码。 */
-    val officialAxkeyAvailable: Boolean get() = OFFICIAL_AI_DEVICE_URL.isNotBlank()
-
-    /** 与 manager/build.gradle.kts:OFFICIAL_AI_KEY_SEED 严格对应（改一处必须同步改另一处）。 */
-    private const val OFFICIAL_AI_KEY_SEED = "frb.axeron.manager|AxManagerD/axkey/v1"
-
-    /** 与 manager/build.gradle.kts 的 axkeyPassBlob() seed 严格对应（改一处必须同步改另一处）。 */
-    private const val AXKEY_PASS_SEED = "frb.axeron.manager|AxManagerD/axkey/pass/v1"
-
-    // ============ 「非模块功能」默认 AI（NVIDIA 直连，内置密钥） ============
-    /**
-     * AI 用途分流。
-     *
-     * - [MODULE_DEV]：「制作模块」里的聊天框 → 走中转站（动态日钥）。
-     * - [GENERAL]：其余所有 AI 功能（拦截分析、审查、恢复脚本、终端 AI、云端对话等）
-     *   → 默认直连 NVIDIA（内置密钥 + openai/gpt-oss-20b）。
-     *
-     * 为什么分流：中转站日钥按天轮换，且受 CF 边缘节点与上游并发影响；
-     * 把它限定在单一入口内，避免一次中转站抖动导致全应用 AI 功能不可用。
+     * 官方聊天链路已移除，本枚举不再影响任何路由（所有用途统一走用户自定义 API 密钥）；
+     * 仅为既有调用点的参数兼容保留。
      */
     enum class AiPurpose { MODULE_DEV, GENERAL }
 
-    /** 内置 NVIDIA 直连配置（GENERAL 的默认路由）。 */
-    const val BUILTIN_AI_ENDPOINT = "https://integrate.api.nvidia.com/v1/chat/completions"
-    const val BUILTIN_AI_MODEL = "openai/gpt-oss-20b"
-    const val BUILTIN_AI_PROVIDER = "英伟达 (NVIDIA)"
+    /** 模型 ID → 显示名（1.5.0 起不再有内置模型别名，原样返回）。 */
+    fun modelDisplayName(model: String): String = model
 
-    /**
-     * 【1.4.9】「其他界面」的默认模型。
-     *
-     * 只影响 [generalModel] 的缺省值（拦截分析 / 审查 / 恢复脚本 / 终端 AI / 云端对话等），
-     * 「制作模块」（AI 辅助）仍用 [officialModelName]，不受影响。
-     * 名字太长，界面需要简化显示，见 [GENERAL_AI_MODEL_LABEL] / [modelDisplayName]。
-     */
-    const val GENERAL_AI_MODEL = "nvidia/nemotron-3.5-content-safety"
-    const val GENERAL_AI_MODEL_LABEL = "Nemotron内容安全"
-
-    /** 模型 ID → 简短显示名（只映射已知的长 ID，其余原样返回）。 */
-    fun modelDisplayName(model: String): String = when (model) {
-        GENERAL_AI_MODEL -> GENERAL_AI_MODEL_LABEL
-        BUILTIN_AI_MODEL -> "GPT-OSS-20B"
-        else -> model
-    }
-
-    /** 与 manager/build.gradle.kts:builtinAiKeyBlob() 的 seed 严格对应。 */
-    private const val BUILTIN_AI_KEY_SEED = "frb.axeron.manager|AxManagerD/ai/builtin/v1"
-
-    /**
-     * 内置密钥的密文兜底：构建期未注入（无 local.properties / 无 CI 变量）时使用。
-     *
-     * 明文不落源码，源码与 dex 内都只有 XOR+hex 串；解码 seed 见 [BUILTIN_AI_KEY_SEED]。
-     * 原实现留了一份密文兜底，出包不依赖任何 Secret 配置。
-     *
-     * 本发布源码已移除该密文（值为空串）：自行构建时请通过
-     * local.properties 的 builtinAiKey 或环境变量 BUILTIN_AI_KEY 注入自己的密钥，
-     * 未注入时 [builtinAiAvailable] 为 false，内置直连 AI 功能不可用。
-     */
-    private const val BUILTIN_AI_KEY_BLOB_FALLBACK = ""
-
-    /** 内置 NVIDIA 密钥（构建期 blob 优先，否则解码密文兜底）。 */
-    val BUILTIN_AI_API_KEY: String by lazy {
-        val injected = decodeXorHex(BuildConfig.BUILTIN_AI_KEY_BLOB, BUILTIN_AI_KEY_SEED)
-        if (injected.isNotBlank()) injected
-        else decodeXorHex(BUILTIN_AI_KEY_BLOB_FALLBACK, BUILTIN_AI_KEY_SEED)
-    }
-
-    /** 内置直连是否可用。 */
-    val builtinAiAvailable: Boolean get() = BUILTIN_AI_API_KEY.isNotBlank()
 
     /** 用户是否填了完整自定义配置（网址 + Key）；有则 GENERAL 优先用户配置。 */
     val hasCustomCloudConfig: Boolean
         get() = !cloudEndpoint.isNullOrBlank() && !cloudApiKey.isNullOrBlank()
 
     /**
-     * 【1.4.3】当前「对话」真正生效的路由标签（供聊天界面状态条显示）。
+     * 【1.5.0】当前「对话」真正生效的路由标签（供聊天界面状态条显示）。
      *
-     * 修复：此前聊天页把标签写死成「官方 · 模型名」，用户关掉官方默认 AI、改用
-     * 自定义 API 后，界面仍显示官方模型，与实际请求路由不一致（实际已走自定义）。
-     * 这里与 AIChatService.resolveCloudConfig 的三级路由保持同一口径。
+     * 官方聊天链路已移除：只剩「用户填好网址 + Key」一种可用状态；
+     * 未配置时明确显示未配置，引导用户去填写自己的密钥。
      */
-    fun chatRouteLabel(purpose: AiPurpose = AiPurpose.GENERAL): String {
-        if (useCustomKey && hasCustomCloudConfig) {
-            val provider = cloudProvider?.takeIf { it.isNotBlank() } ?: "自定义"
-            val model = cloudModelName?.takeIf { it.isNotBlank() } ?: generalModel
-            return "$provider · $model"
-        }
-        if (useOfficialAi) {
-            val model = if (purpose == AiPurpose.MODULE_DEV) officialModelName else generalModel
-            return "官方 · " + officialModelDisplayName(model)
-        }
-        return "内置 · " + generalModel
+    fun chatRouteLabel(purpose: AiPurpose = AiPurpose.GENERAL): String =
+        customRouteLabel() ?: "未配置 · 请填写自己的 API 密钥"
+
+    /** 自定义路由的显示标签；未配置返回 null。 */
+    fun customRouteLabel(): String? {
+        if (!hasCustomCloudConfig) return null
+        val provider = cloudProvider?.takeIf { it.isNotBlank() } ?: "自定义"
+        val model = cloudModelName?.takeIf { it.isNotBlank() } ?: generalModel
+        return if (model.isBlank()) provider else "$provider · $model"
     }
 
     /**
-     * 当前对话是否会打到官方中转站。
+     * 【1.5.0】当前对话是否会打到官方中转站。
      *
-     * 只有这一种情况需要在发送前换取「当日动态密钥」；走自定义 API 时不应再连中转站
-     * （旧实现无条件 connect，会在纯自定义环境下把消息拦成「未连接到官方 AI」）。
+     * 官方聊天链路已全部移除（仅识图保留），因此恒为 false；保留该属性只为兼容既有调用点。
      */
-    val usesOfficialChatRoute: Boolean
-        get() = !(useCustomKey && hasCustomCloudConfig) && useOfficialAi
+    val usesOfficialChatRoute: Boolean get() = false
 
     /**
-     * 【1.4.5】识图的「有效官方路由」。
+     * 【1.5.0】识图的「有效官方路由」。
      *
-     * 用户在识图面板里只能这样选：官方默认 AI 开启 → 出现 nemotron 辅助开关；
-     * 官方默认 AI 关闭 → 面板只给自定义 API。因此「存档里选了官方」在官方 AI 关闭时
-     * 必须按自定义处理，否则会出现「自定义 API 已填好，工具却被判成未配置」的死锁。
-     * 存档值本身不动：重新打开官方默认 AI 后，nemotron 选择自动恢复。
+     * 官方聊天链路移除后，识图是唯一保留的官方能力，不再受任何总开关联动。
      */
     val visionUseOfficialEffective: Boolean
-        get() = visionUseOfficial && useOfficialAi
+        get() = visionUseOfficial
+    /**
+     * 【1.5.0】官方识图（中转站 + 设备密钥）是否可用。
+     *
+     * 聊天类官方链路已全部移除，本判据**只**服务「制作模块左下角识图」：
+     * 设备注册端点未被裁剪即视为可用（与旧版 officialAxkeyAvailable 同义，
+     * 这里改名以免与已删除的聊天路由混淆）。
+     */
+    val officialVisionRouteAvailable: Boolean
+        get() = OFFICIAL_AI_DEVICE_URL.isNotBlank()
 
     /**
      * 【1.4.3】识图是否可用（决定 VISION 工具是否存在、是否允许调用）。
      *
      * 口径：
      *  - 识图总开关关闭 → 不可用；
-     *  - 有效路由为官方（[visionUseOfficialEffective]）→ 走中转站日钥，需口令可用；
+     *  - 有效路由为官方（[visionUseOfficialEffective]）→ 走中转站设备密钥，需服务可用；
      *  - 有效路由为自定义 → Base URL / Key / 模型名三项齐全才可用。
      * 两边都不满足时，工具清单里不出现 VISION，避免模型发起必然失败的调用。
      */
     fun visionAvailable(): Boolean {
         if (!visionEnabled) return false
         return if (visionUseOfficialEffective) {
-            officialAxkeyAvailable
+            officialVisionRouteAvailable
         } else {
             // 自定义路由：Base URL / Key / 模型名三者齐全才算「配置好了」。
             // 模型名留空时没有可用的默认视觉模型（官方 VL 只在官方中转站有效），
@@ -1225,7 +1044,7 @@ object AIConfigStore {
      * 一条可直接用于发请求的 AI 路由（endpoint / apiKey / model / provider）。
      *
      * 供「自己拼 HTTP 请求」的调用方复用（如 AIEngineManager.analyzeViaCloud），
-     * 避免各处重复写一套「自定义还是内置」的判断而产生口径不一致。
+     * 避免各处重复写一套判断而产生口径不一致。
      */
     data class AiRoute(
         val endpoint: String,
@@ -1235,59 +1054,18 @@ object AIConfigStore {
     )
 
     /**
-     * GENERAL 用途的路由解析：
-     * 1) 用户填了网址 + Key → 用用户配置（模型/提供商留空则补内置默认值）；
-     * 2) 否则 → 内置 NVIDIA 直连（密钥为混淆串解码所得，不对外展示）。
+     * 【1.5.0】通用 AI 路由解析：只返回用户自己填的配置。
+     *
+     * 官方 / 内置链路已移除；未配置时返回空路由，由调用方按「配置不完整」处理，
+     * 不再有任何静默兜底。
      */
     fun generalRoute(): AiRoute {
-        // 【1.4.1 总开关口径】只有「使用自定义密钥」总开关打开、且网址+Key 齐全，
-        // 才用用户配置（全局生效）。官方链路的 Key 是当日动态日钥，必须异步换取，
-        // 不能在这里同步解析 —— 需要官方链路的调用方请用 AIChatService.resolveRoute()。
-        if (useCustomKey && hasCustomCloudConfig) {
-            return AiRoute(
-                endpoint = cloudEndpoint.orEmpty(),
-                apiKey = cloudApiKey.orEmpty(),
-                model = cloudModelName?.takeIf { it.isNotBlank() } ?: generalModel,
-                provider = cloudProvider?.takeIf { it.isNotBlank() } ?: BUILTIN_AI_PROVIDER,
-            )
-        }
+        if (!hasCustomCloudConfig) return AiRoute("", "", "", "")
         return AiRoute(
-            endpoint = BUILTIN_AI_ENDPOINT,
-            apiKey = BUILTIN_AI_API_KEY,
-            model = generalModel,
-            provider = BUILTIN_AI_PROVIDER,
+            endpoint = cloudEndpoint.orEmpty(),
+            apiKey = cloudApiKey.orEmpty(),
+            model = cloudModelName?.takeIf { it.isNotBlank() } ?: generalModel,
+            provider = cloudProvider?.takeIf { it.isNotBlank() } ?: "自定义",
         )
     }
-
-    /**
-     * 通用解码：十六进制 -> XOR（掩码按 seed 循环） -> 明文；失败返回空串
-     * （当作未配置，避免把垃圾串当密钥发出去）。
-     *
-     * 与 manager/build.gradle.kts 的 blob 编码严格对应：
-     * XOR（掩码按 seed 循环）-> 小写十六进制。改一处必须同步改另一处。
-     * 不使用 java.util.Base64：十六进制自解码无任何依赖，也避开 Base64 的 API 级别限制。
-     */
-    private fun decodeXorHex(blob: String, seed: String): String {
-        val hex = blob.trim()
-        if (hex.isEmpty() || hex.length % 2 != 0) return ""
-        return try {
-            val cipher = ByteArray(hex.length / 2) { i ->
-                hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
-            }
-            val mask = seed.toByteArray(Charsets.UTF_8)
-            if (mask.isEmpty() || cipher.isEmpty()) return ""
-            val plain = ByteArray(cipher.size) { i ->
-                (cipher[i].toInt() xor mask[i % mask.size].toInt()).toByte()
-            }
-            String(plain, Charsets.UTF_8)
-        } catch (t: Throwable) {
-            ""
-        }
-    }
-
-    /** 解码构建期注入的官方 AI 密钥 blob（小写十六进制）；失败返回空串（当作未配置）。 */
-    private fun decodeOfficialAiKey(blob: String): String = decodeXorHex(blob, OFFICIAL_AI_KEY_SEED)
-
-    /** 解码构建期注入的中转站访问密码 blob（小写十六进制）；失败返回空串（当作未配置）。 */
-    private fun decodeAxkeyPass(blob: String): String = decodeXorHex(blob, AXKEY_PASS_SEED)
 }

@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -26,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Adb
 import androidx.compose.material.icons.filled.Api
 import androidx.compose.material.icons.filled.BarChart
@@ -33,9 +35,10 @@ import androidx.compose.material.icons.filled.Article
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Coffee
-import androidx.compose.material.icons.filled.Dangerous
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderDelete
 import androidx.compose.material.icons.filled.Notifications
@@ -69,6 +72,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,7 +97,6 @@ import androidx.lifecycle.compose.rememberLifecycleOwner
 import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.annotation.RootGraph
 import com.ramcosta.composedestinations.generated.destinations.AppearanceScreenDestination
-import com.ramcosta.composedestinations.generated.destinations.DangerCodeScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.DeveloperScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.DiagnosticScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.FlashScreenDestination
@@ -107,6 +110,7 @@ import frb.axeron.adb.util.AdbEnvironment
 import frb.axeron.api.Axeron
 import frb.axeron.manager.R
 import frb.axeron.manager.ui.component.ConfirmResult
+import frb.axeron.manager.ui.component.OwnerTransferSection
 import frb.axeron.manager.ui.component.SettingsItem
 import frb.axeron.manager.ui.component.SettingsItemType
 import frb.axeron.manager.ui.component.rememberConfirmDialog
@@ -138,9 +142,6 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* 无需处理结果：授权后系统会立即显示已存在的保活通知 */ }
-    val uriHandler = LocalUriHandler.current
-    val moduleRepoUrl = "https://1852775966.share.123pan.cn/123pan/J03gvd-3ed8h"
-
     var showDevDialog by remember { mutableStateOf(false) }
 
     // 【1.4.3】致谢名单展开状态（点击才展开，默认收起）
@@ -149,6 +150,13 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
     // 锁屏组织名称开关状态（初始值从偏好读取，避免每次重组重置）
     var orgEnabled by remember { mutableStateOf(LockscreenOrganization.isEnabled()) }
 
+    // 【v1.5.0 设置二级目录】空串 = 一级目录列表；非空 = 已进入同名二级页。
+    // 只用页面内本地状态切换，不新增导航目的地：二级页只是设置页的另一种内容，
+    // 这样不会改动导航图、不影响返回栈与底栏状态。
+    var openGroup by rememberSaveable { mutableStateOf("") }
+
+    // 二级页里按系统返回键回到一级列表，而不是直接退出整个设置页。
+    BackHandler(enabled = openGroup.isNotEmpty()) { openGroup = "" }
 
 
     DeveloperInfo(
@@ -161,12 +169,26 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
     Scaffold(
         topBar = {
             TopAppBar(
+                navigationIcon = {
+                    if (openGroup.isNotEmpty()) {
+                        IconButton(onClick = { openGroup = "" }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = null
+                            )
+                        }
+                    }
+                },
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = stringResource(R.string.settings),
+                            text = if (openGroup.isEmpty()) {
+                                stringResource(R.string.settings)
+                            } else {
+                                openGroup
+                            },
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
                         )
@@ -188,6 +210,17 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
 
         val axeronRunning = activateViewModel.axeronInfo.isRunning()
 
+        // 是否真的拥有 root —— 决定「Root 开机自启动」开关能否点击（无 root 置灰）。
+        // 与主页授权方式条同一口径：不看 Status.hasRoot（它把「有 su 痕迹但未授权」也算真）。
+        val hasRoot = remember(
+            activateViewModel.rootStatus,
+            activateViewModel.isRootActive
+        ) {
+            activateViewModel.isRootActive ||
+                activateViewModel.rootStatus.isGranted ||
+                frb.axeron.manager.util.PrivilegeRouter.isRootGranted()
+        }
+
         Column(
             modifier = Modifier
                 .padding(paddingValues)
@@ -198,417 +231,514 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
 
+            if (openGroup.isEmpty()) {
 
-            AnimatedVisibility(visible = axeronRunning) {
-                val lifecycleOwner = rememberLifecycleOwner()
-                DisposableEffect(Unit) {
-                    val observer = object : androidx.lifecycle.DefaultLifecycleObserver {
-                        override fun onResume(owner: androidx.lifecycle.LifecycleOwner) {
-                            activateViewModel.checkShizukuIntercept()
-                        }
-                    }
-                    lifecycleOwner.lifecycle.addObserver(observer)
-                    onDispose {
-                        lifecycleOwner.lifecycle.removeObserver(observer)
-                    }
-                }
+                // ==================== 一级目录 ====================
+                // 分组入口只保留文字，不带图标；右侧「>」表示点进去是二级页。
+
                 SettingsItem(
-                    iconPainter = painterResource(R.drawable.ic_axeron),
-                    label = stringResource(R.string.axeron_permission),
-                    description = stringResource(R.string.axeron_permission_desc),
-                    checked = activateViewModel.isShizukuActive,
-                    onSwitchChange = {
-                        activateViewModel.setShizukuIntercept(it)
-                    }
+                    label = "激活设置",
+                    description = "AX-Permission 拦截、TCP 通信",
+                    trailingArrow = true,
+                    onClick = { openGroup = "激活设置" }
                 )
-            }
 
-            SettingsItem(
-                iconVector = Icons.Filled.Adb,
-                label = stringResource(R.string.tcp_mode),
-                description = stringResource(R.string.tcp_mode_desc),
-                checked = settings.isTcpModeEnabled,
-                onSwitchChange = {
-                    settings.setTcpMode(it)
-                }
-            ) { enabled, checked ->
-                AnimatedVisibility(checked) {
-                    SettingsItem(
-                        type = SettingsItemType.CHILD
-                    ) { _, _ ->
-                        var tcpPortText by remember {
-                            mutableStateOf(settings.tcpPortInt.toString())
-                        }
-                        val context = LocalContext.current
-
-                        Column(
-                            modifier = Modifier.padding(horizontal = 12.dp)
-                        ) {
-                            var isFocused by remember { mutableStateOf(false) }
-                            val focusManager = LocalFocusManager.current
-
-                            val portInt = tcpPortText.toIntOrNull()
-                            val isError = tcpPortText.isNotEmpty() &&
-                                    (portInt == null || portInt !in 1024..65535)
-
-                            TextField(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .onFocusChanged { state ->
-                                        isFocused = state.isFocused
-                                    },
-                                value = tcpPortText,
-                                onValueChange = { newValue ->
-                                    if (newValue.all { it.isDigit() } && newValue.length <= 5) {
-                                        tcpPortText = newValue
-                                    }
-                                },
-                                label = {
-                                    Text(stringResource(R.string.tcp_port))
-                                },
-                                supportingText = {
-                                    AnimatedVisibility(
-                                        visible = isError,
-                                        modifier = Modifier.padding(bottom = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.invalid_port),
-                                            color = MaterialTheme.colorScheme.error
-                                        )
-                                    }
-                                },
-                                isError = isError,
-                                trailingIcon = {
-                                    if (isFocused) {
-                                        IconButton(
-                                            enabled = !isError && portInt != null,
-                                            onClick = {
-                                                portInt?.let {
-                                                    settings.setTcpPort(it)
-                                                    focusManager.clearFocus()
-                                                }
-                                            }
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.Save,
-                                                contentDescription = "Save TCP port"
-                                            )
-                                        }
-                                    } else if (settings.tcpPortInt != AdbEnvironment.getAdbTcpPort()) {
-                                        val reactiveToChange = stringResource(R.string.reactive_to_apply)
-                                        IconButton(
-                                            onClick = {
-                                                Toast.makeText(
-                                                    context,
-                                                    reactiveToChange,
-                                                    Toast.LENGTH_SHORT
-                                                ).show()
-                                            }
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.RestartAlt,
-                                                contentDescription = "Re-Activate AxManagerD"
-                                            )
-                                        }
-                                    }
-                                },
-                                colors = TextFieldDefaults.colors(
-                                    focusedIndicatorColor = Color.Transparent,
-                                    unfocusedIndicatorColor = Color.Transparent,
-                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                                    disabledIndicatorColor = Color.Transparent
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Number
-                                ),
-                                singleLine = true
-                            )
-
-                        }
-                    }
-                }
-            }
-
-            SettingsItem(
-                iconVector = Icons.Filled.RestartAlt,
-                label = stringResource(R.string.active_on_boot),
-                description = stringResource(R.string.active_on_boot_desc),
-                checked = settings.isActivateOnBootEnabled,
-                onSwitchChange = {
-                    settings.setActivateOnBoot(it)
-                }
-            )
-                        SettingsItem(
-                iconVector = Icons.Filled.Adb,
-                label = stringResource(R.string.boot_start_switch),
-                description = stringResource(R.string.boot_start_switch_desc),
-                checked = settings.isBootStartEnabled,
-                onSwitchChange = {
-                    settings.setBootStart(it)
-                }
-            )
-            SettingsItem(
-                iconVector = Icons.Filled.BugReport,
-                label = stringResource(R.string.keep_alive),
-                description = stringResource(R.string.keep_alive_desc),
-                checked = settings.isKeepAliveEnabled,
-                onSwitchChange = { enabled ->
-                    settings.setKeepAlive(enabled)
-                    if (enabled) {
-                        KeepAliveService.start(settingsContext)
-                    } else {
-                        KeepAliveService.stop(settingsContext)
-                    }
-                }
-            )
-            SettingsItem(
-                iconVector = Icons.Filled.Notifications,
-                label = stringResource(R.string.do_keep_alive),
-                description = stringResource(R.string.do_keep_alive_desc),
-                checked = settings.isDoKeepAliveEnabled,
-                onSwitchChange = { enabled ->
-                    // 【v1.3.1 仿 shevery 通知栏保活】该开关已改名换功能：
-                    // 不再是「设备所有者保活加固」，而是「保活通知」——
-                    //   打开：启动保活服务，通知栏出现一条可展开、带「停止」按钮的通知；
-                    //   关闭：把通知重建成普通状态通知（服务是否继续交给「后台保活」开关）。
-                    // 【v1.3.1】Android 13+ 先要通知权限，否则通知栏看不到这条通知。
-                    if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        ContextCompat.checkSelfPermission(
-                            settingsContext,
-                            Manifest.permission.POST_NOTIFICATIONS
-                        ) != PackageManager.PERMISSION_GRANTED
-                    ) {
-                        notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    }
-                    // 具体动作（含联动「后台保活」总开关）都在 ViewModel 里，UI 只转发。
-                    settings.setDoKeepAlive(enabled)
-                }
-            )
-
-            // 【v1.5.5】运行历史入口按用户要求放回「设置」界面（模块页不再放卡片）。
-            // 页面本身（RunRecorderScreen）不变：运行记录 + 冲突分析都在里面。
-            SettingsItem(
-                iconVector = Icons.Filled.Article,
-                label = stringResource(R.string.run_recorder),
-                description = stringResource(R.string.run_recorder_desc),
-                onClick = {
-                    navigator.navigate(RunRecorderScreenDestination)
-                }
-            )
-
-            SettingsItem(
-                iconVector = Icons.Filled.Security,
-                label = stringResource(R.string.lockscreen_org),
-                description = stringResource(R.string.lockscreen_org_desc),
-                checked = orgEnabled,
-                    onSwitchChange = { enabled ->
-                        orgEnabled = enabled
-                        LockscreenOrganization.setEnabled(enabled)
-                        if (enabled) {
-                            scope.launch {
-                                val (ok, msg) = kotlinx.coroutines.withContext(
-                                    kotlinx.coroutines.Dispatchers.IO
-                                ) { LockscreenOrganization.apply(settingsContext) }
-                                Toast.makeText(
-                                    settingsContext,
-                                    msg,
-                                    if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
-                                ).show()
-                            }
-                        } else {
-                            // 关闭：清除组织名，恢复系统默认文案
-                            scope.launch {
-                                val (ok, msg) = kotlinx.coroutines.withContext(
-                                    kotlinx.coroutines.Dispatchers.IO
-                                ) { LockscreenOrganization.apply(settingsContext, "") }
-                                Toast.makeText(
-                                    settingsContext,
-                                    msg,
-                                    if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
-                                ).show()
-                            }
-                        }
-                    }
-                ) { _, checked ->
-                    AnimatedVisibility(checked) {
-                        val orgNameState = remember { mutableStateOf(LockscreenOrganization.getName()) }
-                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
-                            TextField(
-                                modifier = Modifier.fillMaxWidth(),
-                                value = orgNameState.value,
-                                onValueChange = { orgNameState.value = it },
-                                label = { Text(stringResource(R.string.lockscreen_org_hint)) },
-                                singleLine = true,
-                                trailingIcon = {
-                                    IconButton(
-                                        onClick = {
-                                            val name = orgNameState.value
-                                            LockscreenOrganization.setName(name)
-                                            scope.launch {
-                                                val (ok, msg) = kotlinx.coroutines.withContext(
-                                                    kotlinx.coroutines.Dispatchers.IO
-                                                ) { LockscreenOrganization.apply(settingsContext, name) }
-                                                Toast.makeText(
-                                                    settingsContext,
-                                                    msg,
-                                                    if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
-                                                ).show()
-                                            }
-                                        }
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Save,
-                                            contentDescription = stringResource(R.string.lockscreen_org_save)
-                                        )
-                                    }
-                                }
-                            )
-                        }
-                    }
-                }
-
-            // 锁屏组织名称：自定义「此设备归 XX 所有」中的 XX。
-            // 需设备所有者；仅改名称文案，纯 API、不需要 root，不影响签名。
-
-
-            // 【1.4.3】设置页不再放 AI 相关入口（模型/推理/语音/用量、对话与上下文、AI 记忆）。
-            // 这些配置统一从「模块」页顶部的「AI 设置」进入，避免同一个开关多处出现。
-            // 致谢名单：点击展开 / 收起（默认收起）
-            SettingsItem(
-                iconVector = Icons.Filled.Coffee,
-                label = "致谢名单",
-                description = if (showThanks) "点击收起" else "点击展开",
-                onClick = { showThanks = !showThanks }
-            )
-            AnimatedVisibility(visible = showThanks) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = "爱吃白菜的鱼",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                    )
-                }
-            }
-            // 危险代码库入口：直接查看/编辑内置与自定义危险规则
-            SettingsItem(
-                iconVector = Icons.Filled.Dangerous,
-                label = stringResource(R.string.danger_code_library),
-                description = stringResource(R.string.danger_code_library_desc),
-                onClick = {
-                    navigator.navigate(DangerCodeScreenDestination)
-                }
-            )
-
-            SettingsItem(
-                iconVector = Icons.Filled.Refresh,
-                label = stringResource(R.string.ignite_when_relog),
-                description = stringResource(R.string.ignite_when_relog_desc),
-                checked = settings.isIgniteWhenRelogEnabled,
-                onSwitchChange = {
-                    settings.setIgniteWhenRelog(it)
-                }
-            )
-
-            AnimatedVisibility(visible = axeronRunning) {
-                val title = stringResource(R.string.ask_reset_path)
-                val content = stringResource(R.string.ask_reset_path_desc)
-                val confirm = stringResource(R.string.reset)
-                val dismiss = stringResource(R.string.cancel)
                 SettingsItem(
-                    iconVector = Icons.Filled.FolderDelete,
-                    label = stringResource(R.string.reset_path),
-                    description = stringResource(R.string.reset_path_desc),
-                    onClick = {
-                        scope.launch {
-                            val confirmResult = confirmDialog.awaitConfirm(
-                                title,
-                                content = content.format(PathHelper.getWorkingPath(
-                                    Axeron.getAxeronInfo().isRoot(),
-                                    AxeronApiConstant.folder.PARENT
-                                ).absolutePath),
-                                confirm = confirm,
-                                dismiss = dismiss
-                            )
-                            if (confirmResult == ConfirmResult.Confirmed) {
-                                navigator.navigate(FlashScreenDestination(FlashIt.FlashUninstall))
-                            }
-                        }
-                    }
+                    label = "开机自启动",
+                    description = "开机激活、Root / 设备所有者自启",
+                    trailingArrow = true,
+                    onClick = { openGroup = "开机自启动" }
                 )
-            }
 
-            SettingsItem(
-                iconVector = Icons.Filled.Refresh,
-                label = stringResource(R.string.axmanagerd_modules),
-                description = stringResource(R.string.axmanagerd_modules_desc),
-                onClick = {
-                    uriHandler.openUri(moduleRepoUrl)
-                }
-            )
+                SettingsItem(
+                    label = "后台运行",
+                    description = "后台保活、保活通知",
+                    trailingArrow = true,
+                    onClick = { openGroup = "后台运行" }
+                )
 
-            SettingsItem { _, _ ->
-//                AnimatedVisibility(visible = axeronRunning) {
-//                    SettingsItem(
-//                        type = SettingsItemType.CHILD,
-//                        iconVector = Icons.Filled.Apps,
-//                        label = "AppList Manager",
-//                        onClick = {
-//                            navigator.navigate(AppsScreenDestination)
-//                        }
-//                    )
-//                }
+                SettingsItem(
+                    label = "设备所有者设置",
+                    description = "锁屏组织名称",
+                    trailingArrow = true,
+                    onClick = { openGroup = "设备所有者设置" }
+                )
 
+                SettingsItem(
+                    label = "工具与记录",
+                    description = "设置编辑器、开发者、运行日志",
+                    trailingArrow = true,
+                    onClick = { openGroup = "工具与记录" }
+                )
+
+                SettingsItem(
+                    label = "致谢",
+                    description = "致谢名单",
+                    trailingArrow = true,
+                    onClick = { openGroup = "致谢" }
+                )
+
+                // 【独立卡 · 第一级】重置 Axter：恢复初始状态并删除所有插件（图标保持原样）
                 AnimatedVisibility(visible = axeronRunning) {
+                    val title = stringResource(R.string.ask_reset_path)
+                    val content = stringResource(R.string.ask_reset_path_desc)
+                    val confirm = stringResource(R.string.reset)
+                    val dismiss = stringResource(R.string.cancel)
                     SettingsItem(
-                        type = SettingsItemType.CHILD,
-                        iconVector = Icons.Filled.Edit,
-                        label = stringResource(R.string.settings_editor),
+                        iconVector = Icons.Filled.FolderDelete,
+                        label = stringResource(R.string.reset_path),
+                        description = stringResource(R.string.reset_path_desc),
                         onClick = {
-                            navigator.navigate(SettingsEditorScreenDestination)
+                            scope.launch {
+                                val confirmResult = confirmDialog.awaitConfirm(
+                                    title,
+                                    content = content.format(PathHelper.getWorkingPath(
+                                        Axeron.getAxeronInfo().isRoot(),
+                                        AxeronApiConstant.folder.PARENT
+                                    ).absolutePath),
+                                    confirm = confirm,
+                                    dismiss = dismiss
+                                )
+                                if (confirmResult == ConfirmResult.Confirmed) {
+                                    navigator.navigate(FlashScreenDestination(FlashIt.FlashUninstall))
+                                }
+                            }
                         }
                     )
                 }
 
+                // 【独立卡 · 第一级】运行历史：按模块名查看拦截抓取到的指令
                 SettingsItem(
-                    type = SettingsItemType.CHILD,
+                    iconVector = Icons.Filled.Article,
+                    label = stringResource(R.string.run_recorder),
+                    description = stringResource(R.string.run_recorder_desc),
+                    onClick = {
+                        navigator.navigate(RunRecorderScreenDestination)
+                    }
+                )
+
+                // 【独立卡 · 第一级】主题设置
+                SettingsItem(
                     iconVector = Icons.Filled.Palette,
                     label = stringResource(R.string.appearance),
                     onClick = {
                         navigator.navigate(AppearanceScreenDestination)
                     }
                 )
+                // 【v1.5.0 · 需求】一级页不再提供「设置编辑器」入口，
+                // 只保留「工具与记录」二级页里的那一处，避免同一个功能两个入口。
 
-                 // AI 安全引擎入口：已上移至「自动重载」上方（见 SettingsScreen 顶部区域）
 
-                SettingsItem(
-                    type = SettingsItemType.CHILD,
-                    iconVector = Icons.Filled.BugReport,
-                    label = stringResource(R.string.developer),
-                    onClick = {
-                        navigator.navigate(DeveloperScreenDestination)
+            } else {
+
+                // ==================== 二级页 ====================
+                when (openGroup) {
+
+                    // ---------- 激活设置 ----------
+                    "激活设置" -> {
+                        AnimatedVisibility(visible = axeronRunning) {
+                            val lifecycleOwner = rememberLifecycleOwner()
+                            DisposableEffect(Unit) {
+                                val observer = object : androidx.lifecycle.DefaultLifecycleObserver {
+                                    override fun onResume(owner: androidx.lifecycle.LifecycleOwner) {
+                                        activateViewModel.checkShizukuIntercept()
+                                    }
+                                }
+                                lifecycleOwner.lifecycle.addObserver(observer)
+                                onDispose {
+                                    lifecycleOwner.lifecycle.removeObserver(observer)
+                                }
+                            }
+                            SettingsItem(
+                                iconPainter = painterResource(R.drawable.ic_axeron),
+                                label = stringResource(R.string.axeron_permission),
+                                description = stringResource(R.string.axeron_permission_desc),
+                                checked = activateViewModel.isShizukuActive,
+                                onSwitchChange = {
+                                    activateViewModel.setShizukuIntercept(it)
+                                }
+                            )
+                        }
+
+                        SettingsItem(
+                            iconVector = Icons.Filled.Adb,
+                            label = stringResource(R.string.tcp_mode),
+                            description = stringResource(R.string.tcp_mode_desc),
+                            checked = settings.isTcpModeEnabled,
+                            onSwitchChange = {
+                                settings.setTcpMode(it)
+                            }
+                        ) { enabled, checked ->
+                            AnimatedVisibility(checked) {
+                                SettingsItem(
+                                    type = SettingsItemType.CHILD
+                                ) { _, _ ->
+                                    var tcpPortText by remember {
+                                        mutableStateOf(settings.tcpPortInt.toString())
+                                    }
+                                    val context = LocalContext.current
+
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp)
+                                    ) {
+                                        var isFocused by remember { mutableStateOf(false) }
+                                        val focusManager = LocalFocusManager.current
+
+                                        val portInt = tcpPortText.toIntOrNull()
+                                        val isError = tcpPortText.isNotEmpty() &&
+                                                (portInt == null || portInt !in 1024..65535)
+
+                                        TextField(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .onFocusChanged { state ->
+                                                    isFocused = state.isFocused
+                                                },
+                                            value = tcpPortText,
+                                            onValueChange = { newValue ->
+                                                if (newValue.all { it.isDigit() } && newValue.length <= 5) {
+                                                    tcpPortText = newValue
+                                                }
+                                            },
+                                            label = {
+                                                Text(stringResource(R.string.tcp_port))
+                                            },
+                                            supportingText = {
+                                                AnimatedVisibility(
+                                                    visible = isError,
+                                                    modifier = Modifier.padding(bottom = 6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = stringResource(R.string.invalid_port),
+                                                        color = MaterialTheme.colorScheme.error
+                                                    )
+                                                }
+                                            },
+                                            isError = isError,
+                                            trailingIcon = {
+                                                if (isFocused) {
+                                                    IconButton(
+                                                        enabled = !isError && portInt != null,
+                                                        onClick = {
+                                                            portInt?.let {
+                                                                settings.setTcpPort(it)
+                                                                focusManager.clearFocus()
+                                                            }
+                                                        }
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Save,
+                                                            contentDescription = "Save TCP port"
+                                                        )
+                                                    }
+                                                } else if (settings.tcpPortInt != AdbEnvironment.getAdbTcpPort()) {
+                                                    val reactiveToChange = stringResource(R.string.reactive_to_apply)
+                                                    IconButton(
+                                                        onClick = {
+                                                            Toast.makeText(
+                                                                context,
+                                                                reactiveToChange,
+                                                                Toast.LENGTH_SHORT
+                                                            ).show()
+                                                        }
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.RestartAlt,
+                                                            contentDescription = "Re-Activate Axter"
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            colors = TextFieldDefaults.colors(
+                                                focusedIndicatorColor = Color.Transparent,
+                                                unfocusedIndicatorColor = Color.Transparent,
+                                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                                                disabledIndicatorColor = Color.Transparent
+                                            ),
+                                            shape = RoundedCornerShape(12.dp),
+                                            keyboardOptions = KeyboardOptions(
+                                                keyboardType = KeyboardType.Number
+                                            ),
+                                            singleLine = true
+                                        )
+
+                                    }
+                                }
+                            }
+                        }
                     }
-                )
-                // 运行日志入口（v1.3.1）：软件内直接查看/复制/导出关键链路日志
-                SettingsItem(
-                    type = SettingsItemType.CHILD,
-                    iconVector = Icons.Filled.Article,
-                    label = stringResource(R.string.runtime_log),
-                    description = stringResource(R.string.runtime_log_desc),
-                    onClick = {
-                        navigator.navigate(RuntimeLogScreenDestination)
-                    }
-                )
 
+                    // ---------- 开机自启动 ----------
+                    "开机自启动" -> {
+                        SettingsItem(
+                            iconVector = Icons.Filled.RestartAlt,
+                            label = stringResource(R.string.active_on_boot),
+                            description = stringResource(R.string.active_on_boot_desc),
+                            checked = settings.isActivateOnBootEnabled,
+                            onSwitchChange = {
+                                settings.setActivateOnBoot(it)
+                            }
+                        )
+
+                        // Root 开机自启动：开机后以 root 拉起 server，并顺带把已装模块拉起。
+                        // 无 root 时置灰：su 不存在，开了也没有意义。
+                        SettingsItem(
+                            iconVector = Icons.Filled.Security,
+                            label = stringResource(R.string.boot_start_root_switch),
+                            description = stringResource(
+                                if (hasRoot) R.string.boot_start_root_desc
+                                else R.string.boot_start_root_no_root
+                            ),
+                            // 卡片本身保持与其他项一致的外观（enabled 不能传 false：
+                            // Material3 会把整卡压到 38% 透明，看起来就不像一张卡片）；
+                            // 只把开关置灰，不可用的原因由下方描述说明。
+                            switchEnabled = hasRoot,
+                            checked = hasRoot && settings.isBootStartRootEnabled,
+                            onSwitchChange = {
+                                settings.setBootStartRoot(it)
+                            }
+                        )
+
+                        SettingsItem(
+                            iconVector = Icons.Filled.Adb,
+                            label = stringResource(R.string.boot_start_switch),
+                            description = stringResource(R.string.boot_start_switch_desc),
+                            checked = settings.isBootStartEnabled,
+                            onSwitchChange = {
+                                settings.setBootStart(it)
+                            }
+                        )
+
+                        SettingsItem(
+                            iconVector = Icons.Filled.Refresh,
+                            label = stringResource(R.string.ignite_when_relog),
+                            description = stringResource(R.string.ignite_when_relog_desc),
+                            checked = settings.isIgniteWhenRelogEnabled,
+                            onSwitchChange = {
+                                settings.setIgniteWhenRelog(it)
+                            }
+                        )
+                    }
+
+                    // ---------- 后台运行 ----------
+                    "后台运行" -> {
+                        SettingsItem(
+                            iconVector = Icons.Filled.BugReport,
+                            label = stringResource(R.string.keep_alive),
+                            description = stringResource(R.string.keep_alive_desc),
+                            checked = settings.isKeepAliveEnabled,
+                            onSwitchChange = { enabled ->
+                                settings.setKeepAlive(enabled)
+                                if (enabled) {
+                                    KeepAliveService.start(settingsContext)
+                                } else {
+                                    KeepAliveService.stop(settingsContext)
+                                }
+                            }
+                        )
+                        SettingsItem(
+                            iconVector = Icons.Filled.Notifications,
+                            label = stringResource(R.string.do_keep_alive),
+                            description = stringResource(R.string.do_keep_alive_desc),
+                            checked = settings.isDoKeepAliveEnabled,
+                            onSwitchChange = { enabled ->
+                                // 【v1.3.1 仿 shevery 通知栏保活】该开关已改名换功能：
+                                // 不再是「设备所有者保活加固」，而是「保活通知」——
+                                //   打开：启动保活服务，通知栏出现一条可展开、带「停止」按钮的通知；
+                                //   关闭：把通知重建成普通状态通知（服务是否继续交给「后台保活」开关）。
+                                // 【v1.3.1】Android 13+ 先要通知权限，否则通知栏看不到这条通知。
+                                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    ContextCompat.checkSelfPermission(
+                                        settingsContext,
+                                        Manifest.permission.POST_NOTIFICATIONS
+                                    ) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                                // 具体动作（含联动「后台保活」总开关）都在 ViewModel 里，UI 只转发。
+                                settings.setDoKeepAlive(enabled)
+                            }
+                        )
+                    }
+
+                    // ---------- 设备所有者设置 ----------
+                    "设备所有者设置" -> {
+                        // 锁屏组织名称：自定义「此设备归 XX 所有」中的 XX。
+                        // 需设备所有者；仅改名称文案，纯 API、不需要 root，不影响签名。
+                        SettingsItem(
+                            iconVector = Icons.Filled.Security,
+                            label = stringResource(R.string.lockscreen_org),
+                            description = stringResource(R.string.lockscreen_org_desc),
+                            checked = orgEnabled,
+                            onSwitchChange = { enabled ->
+                                orgEnabled = enabled
+                                LockscreenOrganization.setEnabled(enabled)
+                                if (enabled) {
+                                    scope.launch {
+                                        val (ok, msg) = kotlinx.coroutines.withContext(
+                                            kotlinx.coroutines.Dispatchers.IO
+                                        ) { LockscreenOrganization.apply(settingsContext) }
+                                        Toast.makeText(
+                                            settingsContext,
+                                            msg,
+                                            if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                } else {
+                                    // 关闭：清除组织名，恢复系统默认文案
+                                    scope.launch {
+                                        val (ok, msg) = kotlinx.coroutines.withContext(
+                                            kotlinx.coroutines.Dispatchers.IO
+                                        ) { LockscreenOrganization.apply(settingsContext, "") }
+                                        Toast.makeText(
+                                            settingsContext,
+                                            msg,
+                                            if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                                        ).show()
+                                    }
+                                }
+                            }
+                        ) { _, checked ->
+                            AnimatedVisibility(checked) {
+                                val orgNameState = remember { mutableStateOf(LockscreenOrganization.getName()) }
+                                // 【1.5.0】输入区可折叠：默认收起，点右侧箭头展开/收起。
+                                // 状态持久化在偏好里（LockscreenOrganization.KEY_COLLAPSED），
+                                // 退出设置页再进来会保持上次的展开状态。
+                                var editorCollapsed by remember {
+                                    mutableStateOf(LockscreenOrganization.isEditorCollapsed())
+                                }
+                                Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+                                    // 折叠标题行：左边是「组织名称」，右边是可点的箭头
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.lockscreen_org_hint),
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(
+                                            onClick = {
+                                                editorCollapsed = !editorCollapsed
+                                                LockscreenOrganization.setEditorCollapsed(editorCollapsed)
+                                            }
+                                        ) {
+                                            Icon(
+                                                imageVector = if (editorCollapsed) {
+                                                    Icons.Default.KeyboardArrowDown
+                                                } else {
+                                                    Icons.Default.KeyboardArrowUp
+                                                },
+                                                contentDescription = null
+                                            )
+                                        }
+                                    }
+                                    AnimatedVisibility(!editorCollapsed) {
+                                        TextField(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            value = orgNameState.value,
+                                            onValueChange = { orgNameState.value = it },
+                                            label = { Text(stringResource(R.string.lockscreen_org_hint)) },
+                                            singleLine = true,
+                                            trailingIcon = {
+                                                IconButton(
+                                                    onClick = {
+                                                        val name = orgNameState.value.trim()
+                                                        LockscreenOrganization.setName(name)
+                                                        scope.launch {
+                                                            val (ok, msg) = kotlinx.coroutines.withContext(
+                                                                kotlinx.coroutines.Dispatchers.IO
+                                                            ) { LockscreenOrganization.apply(settingsContext, name) }
+                                                            Toast.makeText(
+                                                                settingsContext,
+                                                                msg,
+                                                                if (ok) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                                                            ).show()
+                                                        }
+                                                    }
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Save,
+                                                        contentDescription = stringResource(R.string.lockscreen_org_save)
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        // ---------- 权限转移（本次需求：从激活页搬到这里） ----------
+                        // 名单默认收起，点击卡片标题才展开；展开的瞬间才枚举候选。
+                        OwnerTransferSection(activateViewModel)
+                    }
+
+                    // ---------- 工具与记录 ----------
+                    "工具与记录" -> {
+                        AnimatedVisibility(visible = axeronRunning) {
+                            SettingsItem(
+                                iconVector = Icons.Filled.Edit,
+                                label = stringResource(R.string.settings_editor),
+                                onClick = {
+                                    navigator.navigate(SettingsEditorScreenDestination)
+                                }
+                            )
+                        }
+
+                        // 开发者
+                        SettingsItem(
+                            iconVector = Icons.Filled.BugReport,
+                            label = stringResource(R.string.developer),
+                            onClick = {
+                                navigator.navigate(DeveloperScreenDestination)
+                            }
+                        )
+
+                        // 运行日志入口（v1.3.1）：软件内直接查看/复制/导出关键链路日志
+                        SettingsItem(
+                            iconVector = Icons.Filled.Article,
+                            label = stringResource(R.string.runtime_log),
+                            description = stringResource(R.string.runtime_log_desc),
+                            onClick = {
+                                navigator.navigate(RuntimeLogScreenDestination)
+                            }
+                        )
+                    }
+
+                    // ---------- 致谢 ----------
+                    "致谢" -> {
+                        SettingsItem(
+                            iconVector = Icons.Filled.Coffee,
+                            label = "致谢名单",
+                            description = if (showThanks) "点击收起" else "点击展开",
+                            onClick = { showThanks = !showThanks }
+                        )
+                        AnimatedVisibility(visible = showThanks) {
+                            SettingsItem { _, _ ->
+                                Text(
+                                    text = "爱吃白菜的鱼",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 28.dp, vertical = 12.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        // 理论上不会走到这里：openGroup 只由上面六个常量赋值。
+                    }
+                }
             }
         }
     }
 }
+
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -617,7 +747,7 @@ fun DeveloperInfo(
     onDismissRequest: () -> Unit
 ) {
     val uriHandler = LocalUriHandler.current
-    val githubUrl = "https://github.com/bufanchen121101/AxManagerD"
+    val githubUrl = "https://github.com/bufanchen121101/Axter"
     var showDonate by remember { mutableStateOf(false) }
     var showSponsor by remember { mutableStateOf(false) }
 

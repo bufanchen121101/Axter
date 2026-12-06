@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -59,6 +60,13 @@ fun SettingsItem(
     onCheckedClick: ((checked: Boolean) -> Unit)? = null,
     checked: Boolean = false,
     onSwitchChange: ((checked: Boolean) -> Unit)? = null,
+    // 【v1.5.0】开关自身是否可操作，默认跟随 enabled。
+    // 用于「卡片必须保持与其他项一致的外观，但功能暂不可用」的场景
+    //（例如未检测到 root 时的「Root 开机自启动」）。
+    switchEnabled: Boolean = enabled,
+    // 【v1.5.0 设置二级目录】true 时在最右侧渲染一个「>」箭头，表示点进去是下一级页面。
+    // 默认 false，不影响任何既有调用点。
+    trailingArrow: Boolean = false,
     content: (@Composable (enabled: Boolean, checked: Boolean) -> Unit)? = null
 ) {
     val clickAction: (() -> Unit)? =
@@ -74,7 +82,8 @@ fun SettingsItem(
             SettingsItemType.PARENT -> Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-            SettingsItemType.CHILD -> Modifier.padding(0.dp)
+            // 子项是父卡内部的一段：必须撑满父卡宽度，否则短文案的子项会缩成一条窄卡
+            SettingsItemType.CHILD -> Modifier.fillMaxWidth()
         },
         colors = CardDefaults.elevatedCardColors(
             containerColor = containerColor,
@@ -102,6 +111,8 @@ fun SettingsItem(
             iconPainter = iconPainter,
             checked = checked,
             onSwitchChange = onSwitchChange,
+            switchEnabled = switchEnabled,
+            trailingArrow = trailingArrow,
             content = content,
             handleClick = false
         )
@@ -119,6 +130,8 @@ private fun SettingsItemBody(
     iconPainter: Painter?,
     checked: Boolean,
     onSwitchChange: ((Boolean) -> Unit)?,
+    switchEnabled: Boolean,
+    trailingArrow: Boolean,
     content: (@Composable (enabled: Boolean, checked: Boolean) -> Unit)?,
     handleClick: Boolean
 ) {
@@ -177,9 +190,20 @@ private fun SettingsItemBody(
             if (onSwitchChange != null) {
                 Spacer(Modifier.width(12.dp))
                 Switch(
-                    enabled = enabled,
+                    enabled = switchEnabled,
                     checked = checked,
                     onCheckedChange = onSwitchChange
+                )
+            }
+            // 【v1.5.0 设置二级目录】可点进下一级的卡片，右侧给一个「>」提示
+            if (trailingArrow) {
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    modifier = Modifier.size(20.scaleDp),
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = if (enabled) MaterialTheme.colorScheme.onSurfaceVariant
+                    else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                 )
             }
         }
@@ -216,7 +240,7 @@ fun SettingsItemExpanded(
             SettingsItemType.PARENT -> Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-            SettingsItemType.CHILD -> Modifier.padding(0.dp)
+            SettingsItemType.CHILD -> Modifier.fillMaxWidth()
         },
         colors = CardDefaults.elevatedCardColors(
             containerColor = containerColor,

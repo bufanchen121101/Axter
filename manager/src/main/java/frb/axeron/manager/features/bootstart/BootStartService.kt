@@ -306,6 +306,32 @@ class BootStartService : Service() {
             return fixedPort
         }
 
+        // ①.5 【1.5.0 修复】没有 shell/root 身份时**不要**去 setprop。
+        //
+        // 原因：本应用即便是 Device Owner，进程 uid 仍是普通应用 uid、SELinux 域是
+        // untrusted_app，`setprop service.adb.tcp.port` 与 `ctl.restart adbd` 都会被
+        // 直接拒绝。[DeviceOwnerAdbActivator.bindAdbTcp] 内部用的是
+        // `Runtime.exec("sh -c ...")`，它**不会自动提权**，所以在纯 DO 场景下必然失败。
+        //
+        // 旧实现无条件盲试，代价是每轮白等
+        // [PROBE_ATTEMPTS] × [PROBE_INTERVAL_MS] = 16 × 500ms ≈ 8 秒，
+        // 3 轮就是 24 秒；而后面的 mDNS 发现窗口只有 45 秒，被挤掉大半，
+        // 于是「无线调试明明已经打开、端口也在监听」却总是来不及发现。
+        //
+        // 现在：只有真正具备 root 时才尝试钉端口；否则立刻回落到 ② SystemProperties / ③ mDNS。
+        val hasShell = runCatching {
+            frb.axeron.manager.util.RootManager.isGrantedCached() ||
+                    frb.axeron.manager.util.RootManager.isGrantedRemembered()
+        }.getOrDefault(false)
+        if (!hasShell) {
+            Log.i(
+                TAG,
+                "fixed port $fixedPort configured but no shell/root identity, " +
+                        "skip setprop and fall through to discovery"
+            )
+            return -1
+        }
+
         // ② setprop + 重启 adbd，把 adbd 钉到固定端口
         val (bound, err) = DeviceOwnerAdbActivator.bindAdbTcp(fixedPort)
         Log.i(TAG, "bindAdbTcp($fixedPort) bound=$bound ${err ?: ""}")
@@ -376,6 +402,24 @@ class BootStartService : Service() {
                 return sysPort
             }
             Log.w(TAG, "SystemProperties port $sysPort not reachable, fallback to mDNS")
+        }
+
+        // ②.5 【1.5.0 新增】无线调试的 TLS 端口。
+        //
+        // adbd 以 TLS 模式（无线调试）监听时会把端口写进 `service.adb.tls.port`。
+        // 这是**本地属性**，不依赖网络就绪；而 ③ 的 mDNS 发现依赖 NsdManager，
+        // 开机早期 Wi-Fi 往往还没连上，45 秒窗口基本白等 —— 这正是「无线调试已经
+        // 打开、却始终发现不到端口」的常见原因。这里先读这条属性，读到且探测可达
+        // 就直接用；读不到（部分 ROM 不写它）就照旧回落到 mDNS，无副作用。
+        val tlsPort = runCatching {
+            android.os.SystemProperties.getInt("service.adb.tls.port", -1)
+        }.getOrDefault(-1)
+        if (tlsPort > 0) {
+            if (probeLocalPort(tlsPort, SYSTEM_PORT_PROBE_ATTEMPTS, SYSTEM_PORT_PROBE_INTERVAL_MS)) {
+                Log.i(TAG, "port from service.adb.tls.port (verified): $tlsPort")
+                return tlsPort
+            }
+            Log.w(TAG, "service.adb.tls.port $tlsPort not reachable, fallback to mDNS")
         }
 
         // ③ mDNS 发现无线调试端口（_adb-tls-connect._tcp）

@@ -37,11 +37,9 @@ open class AxeronApplication : Engine() {
             // 因此这里逐步隔离：失败只记录日志，绝不冒泡。
             runCatching { Axerish.initialize(BuildConfig.APPLICATION_ID) }
                 .onFailure { android.util.Log.e("AxManager", "Axerish.initialize failed", it) }
-            runCatching {
-                Shell.setDefaultBuilder(createShellBuilder())
-                Shell.enableLegacyStderrRedirection = true
-                Shell.enableVerboseLogging = BuildConfig.DEBUG
-            }.onFailure { android.util.Log.e("AxManager", "Shell init failed", it) }
+            // 【v1.5.1】libsu 默认 builder 不在这里设置：`createShellBuilder` 要读用户
+            // 选择的身份（AxeronSettings），而本 init 早于 `AxeronSettings.initialize`，
+            // 读不到偏好会被当成 ADB 身份。设置动作已移到 attachBaseContext。
 
             if (Build.VERSION.SDK_INT >= 28) {
                 runCatching { HiddenApiBypass.setHiddenApiExemptions("") }
@@ -60,9 +58,19 @@ open class AxeronApplication : Engine() {
         super.attachBaseContext(base)
         axeronApp = this
         AxeronSettings.initialize(axeronApp)
+        // 【v1.5.1】libsu 默认 builder 在这里设置：必须晚于 AxeronSettings.initialize，
+        // 否则读不到用户选择的身份（见 companion init 里的说明）。
+        runCatching {
+            Shell.setDefaultBuilder(createShellBuilder())
+            Shell.enableLegacyStderrRedirection = true
+            Shell.enableVerboseLogging = BuildConfig.DEBUG
+        }.onFailure { android.util.Log.e("AxManager", "Shell init failed", it) }
         // 【v1.4.6】把真实 applicationId 注入设备管理组件（修复 manages 变体
         // （frb.axerond.manages）下 DO 激活/解除/转移与 axeron-dpm 自我 DO 判定全部查错包的问题）
         runCatching { frb.axeron.manager.owner.DeviceOwnerState.init(this) }
+        // 【v2.0.0】把 Application 注入 util 层，Root 探测（PackageManager 查管理器包名）
+        // 在非 Compose / 非 Activity 上下文里也能工作，避免 util 反向依赖 app 层。
+        runCatching { frb.axeron.manager.util.AxAppContextHolder.install(this) }
     }
 
     @SuppressLint("ResourceType")
@@ -119,8 +127,12 @@ open class AxeronApplication : Engine() {
                 // 而是 pin 当前链上的中间CA + ISRG 根，任一枚命中即通过。
                 .certificatePinner(
                     CertificatePinner.Builder()
-                        // [source-release] service host redacted to "Your link"; SPKI pin removed.
-                        // Replace "Your link" with your own endpoint and add your own pins if needed.
+                        .add(
+                            "ai-relay-9rw.pages.dev",
+                            "sha256/brzvtCELCIZUo4sD/qPX0ccRtPsd3DY6RfmxpOU9oB4=",
+                            "sha256/sCkq5UWXjg+7mKu9lMhhYF5bGLsy7VI/UNW3tccdR7w=",
+                            "sha256/diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI="
+                        )
                         .build()
                 )
                 // AI 推理（尤其 reasoning 模型）响应很慢，放宽读写超时，避免 10s 默认值截断请求
@@ -167,6 +179,27 @@ open class AxeronApplication : Engine() {
             }.start()
         }.onFailure {
             android.util.Log.w("AxManager", "onCreate post-activation sync spawn failed", it)
+        }
+
+        // 【网络活动 · 域名记录】设备所有者下由「系统的网络日志」在后台记录 DNS：
+        // 不建 VPN、不需要本应用常驻。冷启动时只要用户没关掉「网络活动监控」
+        // 且本应用仍是 Owner，就把系统开关对齐一次；之后即使本应用被杀，
+        // 系统仍会继续记录，并在攒满一批后回调 DeviceOwnerReceiver 落库。
+        runCatching {
+            val app = this
+            Thread {
+                try {
+                    if (frb.axeron.manager.netmon.NetworkMonitorSettings.isEnabled(app) &&
+                        frb.axeron.manager.owner.DeviceOwnerExt.isSelfOwner(app)
+                    ) {
+                        frb.axeron.manager.owner.DeviceOwnerExt.setNetworkLogging(app, true)
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.w("AxManager", "network logging boot sync failed", t)
+                }
+            }.start()
+        }.onFailure {
+            android.util.Log.w("AxManager", "network logging boot hook spawn failed", it)
         }
     }
 }

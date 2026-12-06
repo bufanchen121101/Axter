@@ -59,6 +59,25 @@ class DeviceOwnerReceiver : DeviceAdminReceiver() {
             .onFailure { LOGGER.w("sync failed in onDisabled", it) }
     }
 
+    /**
+     * 系统攒满一批网络日志后会回调这里，并给出一次性批次 token。
+     *
+     * 只有拿到 token 才能 `retrieveNetworkLogs` 取回 DnsEvent，因此这里先存下来、
+     * 顺手立刻拉一次，把域名写进本地记录库（不需要 VPN、不需要界面前台）。
+     */
+    override fun onNetworkLogsAvailable(
+        context: Context,
+        intent: Intent,
+        batchToken: Long,
+        networkEventsCount: Int,
+    ) {
+        super.onNetworkLogsAvailable(context, intent, batchToken, networkEventsCount)
+        LOGGER.i("network logs available: count=$networkEventsCount")
+        DeviceOwnerExt.saveToken(context, batchToken)
+        runCatching { DeviceOwnerExt.pullDnsEvents(context.applicationContext) }
+            .onFailure { LOGGER.w("pullDnsEvents failed", it) }
+    }
+
     override fun onReceive(context: Context, intent: Intent) {
         super.onReceive(context, intent)
         val action = intent.action ?: return

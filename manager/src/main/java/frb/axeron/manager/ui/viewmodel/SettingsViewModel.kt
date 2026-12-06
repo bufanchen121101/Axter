@@ -207,6 +207,22 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             }
         }
     }
+    /**
+     * 【Root 开机自启动】开机后以 root 拉起 Axeron server（并触发 Igniter 拉起模块）。
+     *
+     * 只有真的拿到 root 才允许打开 —— 置灰判断在设置页做（[SettingsScreen]）。
+     */
+    var isBootStartRootEnabled by mutableStateOf(
+        AxeronSettings.getBootStartRoot()
+    )
+        private set
+
+    fun setBootStartRoot(enabled: Boolean) {
+        viewModelScope.launch {
+            isBootStartRootEnabled = enabled
+            AxeronSettings.setBootStartRoot(enabled)
+        }
+    }
 
     var customPrimaryColorHex by mutableStateOf(
         AxeronSettings.getCustomPrimaryColor() ?: basePrimaryDefault.toHexString()

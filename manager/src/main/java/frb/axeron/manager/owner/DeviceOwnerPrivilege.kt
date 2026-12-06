@@ -252,7 +252,7 @@ object DeviceOwnerPrivilege {
                 "suspend" -> level1Suspend(dpm, admin, args)
                 "unsuspend" -> level1Unsuspend(dpm, admin, args)
                 // 复合动作：撤销 挂起 + 隐藏 + 禁用（软件管理「恢复」）
-                "unsuspend_unhide_enable" -> level1Restore(dpm, admin, args)
+                "unsuspend_unhide_enable" -> level1Restore(context, dpm, admin, args)
                 "set-anim" -> level1SetAnim(dpm, admin, args)
                 "set-global" -> level1SetGlobalSetting(dpm, admin, args)
                 "set-secure" -> level1SetSecureSetting(dpm, admin, args)
@@ -332,7 +332,12 @@ object DeviceOwnerPrivilege {
      * 依次撤销 挂起 → 隐藏 → 禁用，任一步失败不影响其余步骤，最终只要有一步
      * 生效即视为部分成功（避免因系统版本差异导致某个 API 不可用而整体失败）。
      */
-    private fun level1Restore(dpm: DevicePolicyManager, admin: ComponentName, args: List<String>): Pair<Int, String> {
+    private fun level1Restore(
+        context: Context,
+        dpm: DevicePolicyManager,
+        admin: ComponentName,
+        args: List<String>
+    ): Pair<Int, String> {
         if (args.size < 2) return 1 to "Usage: axeron-dpm unsuspend_unhide_enable <package>"
         val pkg = args[1]
         val errors = mutableListOf<String>()
@@ -346,21 +351,34 @@ object DeviceOwnerPrivilege {
         } catch (e: Exception) {
             errors += "unhide: ${e.message}"
         }
-        try {
-            // `setApplicationEnabledSetting` 是隐藏 API（编译期不可见），
-            // 与 DeviceOwnerState.setPermissionGrantState 一致，走反射调用。
-            // 常量取值：APPLICATION_ENABLED_STATE 传 0；ENABLED_STATE_ENABLED = 1。
-            val m = DevicePolicyManager::class.java.getMethod(
-                "setApplicationEnabledSetting",
-                ComponentName::class.java,
-                String::class.java,
-                Integer.TYPE,
-                Integer.TYPE
-            )
-            m.invoke(dpm, admin, pkg, 0, 1)
-        } catch (e: Exception) {
-            LOGGER.w("level1Restore enable failed", e)
-            errors += "enable: ${e.message}"
+        // 【v1.5.0 修复 · 「恢复」永远用不上 DO，被迫降档到 Shizuku(ADB)】
+        //
+        // 旧实现**无条件**反射 `setApplicationEnabledSetting`。该方法是 @hide，
+        // 非系统应用受 hidden-API 限制，`getMethod` 必然失败，于是 DO 档永远返回
+        // `Partial: restored ...` → 每次点「恢复」都要降档到 shell。真机日志铁证：
+        //   Partial: restored com.mobiletools.systemhelper
+        //     (enable: android.app.admin.DevicePolicyManager.setApplicationEnabledSetting ...)
+        //
+        // 正确做法：**只在包确实被禁用时才做 enable**，已启用就跳过这一步
+        // （`unsuspend` + `unhide` 完成即视为成功）。这样 DO 档不再无谓失败，
+        // 也就不再出现「有 DO 却走 ADB」。
+        if (isDisabledForUser(context, pkg)) {
+            try {
+                // `setApplicationEnabledSetting` 是隐藏 API（编译期不可见），
+                // 与 DeviceOwnerState.setPermissionGrantState 一致，走反射调用。
+                // 常量取值：APPLICATION_ENABLED_STATE 传 0；ENABLED_STATE_ENABLED = 1。
+                val m = DevicePolicyManager::class.java.getMethod(
+                    "setApplicationEnabledSetting",
+                    ComponentName::class.java,
+                    String::class.java,
+                    Integer.TYPE,
+                    Integer.TYPE
+                )
+                m.invoke(dpm, admin, pkg, 0, 1)
+            } catch (e: Exception) {
+                LOGGER.w("level1Restore enable failed", e)
+                errors += "enable: ${e.message}"
+            }
         }
         return if (errors.isEmpty()) {
             0 to "Success: restored $pkg"
@@ -368,6 +386,18 @@ object DeviceOwnerPrivilege {
             1 to "Partial: restored $pkg (${errors.joinToString("; ")})"
         }
     }
+
+    /**
+     * 包在当前用户下是否处于「被禁用」状态。
+     *
+     * 读不到（已卸载但保留数据 / 被隐藏的包）时按「未禁用」处理：
+     * 这类包本来就没有可用的 enable 入口，不应因此把整档判成失败。
+     */
+    private fun isDisabledForUser(context: Context, pkg: String): Boolean = runCatching {
+        val state = context.packageManager.getApplicationEnabledSetting(pkg)
+        state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED_USER
+    }.getOrDefault(false)
 
     /** set-anim <scale>：设置三个动画缩放（窗口/转场/动画时长）。 */
     private fun level1SetAnim(dpm: DevicePolicyManager, admin: ComponentName, args: List<String>): Pair<Int, String> {

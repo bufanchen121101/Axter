@@ -24,6 +24,25 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <!-- ================================================================
+         【v1.5.1 修复 · 需求③：设备所有者转移列表只剩一个候选】
+
+         Android 11+ 的包可见性会让 `queryBroadcastReceivers` 只返回「本应用
+         有权看到」的应用。仅声明 QUERY_ALL_PACKAGES 在部分厂商 ROM 上会被
+         额外管控（本机实测：系统里 android.app.action.DEVICE_ADMIN_ENABLED
+         共有 13 个注册者，应用侧只能查到 1 个，于是转移列表只剩那一个）。
+
+         <queries> 是 **manifest 级** 的可见性声明，由系统在扫描包时直接
+         授予，不依赖运行时权限是否被 ROM 放行；声明后
+         `queryBroadcastReceivers(Intent(ACTION_DEVICE_ADMIN_ENABLED), ...)`
+         的结果与 OwnDroid 的口径一致（它同样是这么枚举转移目标的）。
+         ================================================================ -->
+    <queries>
+        <intent>
+            <action android:name="android.app.action.DEVICE_ADMIN_ENABLED" />
+        </intent>
+    </queries>
+
+    <!-- ================================================================
          【v1.4.6 修复 · 原版 Shizuku 无法给本应用授权】
          Shizuku 官方的 client 判定有**两个必要条件**（源码依据：
            · Shizuku/server BinderSender.ProcessObserver：只对 requestedPermissions
@@ -43,14 +62,32 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <!-- ================================================================
+         【v1.6.5 修复 · Android 12 及以下「点模块页必闪退」】
+         androidx.core 的 ContextCompat.registerReceiver(..., RECEIVER_NOT_EXPORTED)
+         在 API ≤ 32 上没有系统级「不导出」标志可用，它的模拟方式是：
+           registerReceiver(receiver, filter,
+               "<包名>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION", null)
+         并在注册前用 PermissionChecker.checkSelfPermission() 校验这条 signature
+         权限是否已授予，未授予就抛：
+           RuntimeException: Permission ...DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION
+             is required by your application to receive broadcasts,
+             please add it to your manifest
+         （依据：androidx.core.content.ContextCompat#obtainAndCheckReceiverPermission）
+
+         本工程此前为精简权限清单，用 tools:node="remove" 把该权限连同声明一起剔除，
+         于是：Android 13+（API 33+）走系统 flags 分支 → 正常；
+               Android 12 及以下走「权限模拟」分支 → 一注册就崩。
+         实测机型 OPPO PDCM00（Android 12 / SDK 31）：一进「模块」页即闪退，
+         因为 PluginList 组合时会调用 DownloadListener 注册下载完成广播。
+
+         修法：保留这条 signature 权限（只有本应用能持有，用户不可见、不弹授权框）。
+         ================================================================ -->
     <permission
         android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
-        android:protectionLevel="signature"
-        tools:node="remove" />
+        android:protectionLevel="signature" />
 
-    <uses-permission
-        android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION"
-        tools:node="remove" />
+    <uses-permission android:name="${applicationId}.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION" />
 
     <!-- MANAGER 权限：用 ${applicationId} 占位，使 main/manages 两个发行版
          各自声明自己的权限名（main=frb.axeron.manager.permission.MANAGER，
@@ -256,12 +293,25 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!--
+           【1.5.0 开机自启动修复 · 必须不要挂 android:permission】
+           本接收器原先声明了自定义的 applicationId.permission.MANAGER 签名权限。
+           清单里的 android:permission 约束的是**发送方**：只有持有该权限的进程才能把广播
+           投递进来。而 BOOT_COMPLETED / LOCKED_BOOT_COMPLETED 是 system_server 发出的，
+           它并不持有我们这个自定义 signature 权限（这权限只授予本应用自己），于是系统在
+           分发阶段就把广播丢弃了 —— 应用开机完全不会被拉起，root 自启、无线调试预热、
+           保活全部失效，且没有任何异常日志。
+
+           安全性说明：这两个 action 都是 Android 的 protected-broadcast，第三方应用无权
+           发送（会被系统以 "not allowed to send broadcast" 拒绝），所以去掉 permission
+           不会带来外部伪造广播的风险。
+        -->
         <receiver
             android:name=".receiver.BootCompleteReceiver"
             android:directBootAware="true"
             android:enabled="true"
             android:exported="true"
-            android:permission="${applicationId}.permission.MANAGER">
+            tools:ignore="ExportedReceiver">
             <intent-filter>
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
             </intent-filter>
@@ -399,14 +449,6 @@
                 android:value="keep the app process alive in the background so modules stay usable" />
         </service>
         <service
-            android:name=".features.runtime.RuntimeModuleService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="supervise long-running runtime module processes and their sensors" />
-        </service>
-        <service
             android:name=".features.bootstart.BootStartService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
@@ -414,6 +456,10 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="re-establish adb connection right after boot" />
         </service>
+
+        <!-- 「网络活动」的域名记录不再使用 VPN：
+             改由设备所有者的系统网络日志（DnsEvent）在系统侧后台记录，
+             因此这里不再注册任何 VpnService。 -->
 
     </application>
 

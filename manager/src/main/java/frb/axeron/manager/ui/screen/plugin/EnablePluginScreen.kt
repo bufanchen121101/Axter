@@ -401,9 +401,9 @@ fun EnablePluginScreen(
                         IconButton(
                             onClick = {
                                 if (aiAnalyzing) return@IconButton
-                                // 前置校验：云端未配置密钥且本地模型未导入 → 提示不能用
+                                // 前置校验：未配置自定义 API → 提示先去填写
                                 if (!AIChatService.isAiAvailable()) {
-                                    scope.launch { snackBarHost.showSnackbar("未配置云端密钥且未导入本地模型，无法使用 AI 分析") }
+                                    scope.launch { snackBarHost.showSnackbar("未配置 API 密钥：请先到「AI 引擎 → 云端模型」填写你自己的 API 网址与 Key") }
                                     return@IconButton
                                 }
                                 val cmdText = text
@@ -416,7 +416,11 @@ fun EnablePluginScreen(
                                 scope.launch {
                                     val result = AIEngineManager.analyzeViaCloud(cmdText)
                                     aiAnalysisReply = when {
-                                        result == null -> "AI 分析失败（网络异常或响应异常）"
+                                        result == null -> if (!AIConfigStore.hasCustomCloudConfig) {
+                                            "未配置 API 密钥：请先到「AI 引擎 → 云端模型」填写你自己的 API 网址与 Key"
+                                        } else {
+                                            "AI 分析失败（网络异常或响应异常）"
+                                        }
                                         else -> {
                                             val riskLabel = when (result.risk) {
                                                 AnalyzeResult.Risk.SAFE -> "安全"

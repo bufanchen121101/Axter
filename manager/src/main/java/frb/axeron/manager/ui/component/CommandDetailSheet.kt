@@ -66,6 +66,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import frb.axeron.api.AxeronRuntimeLog
 import frb.axeron.manager.R
 import frb.axeron.manager.ai.CommandInspector
 import kotlinx.coroutines.launch
@@ -117,14 +118,22 @@ fun CommandDetailSheet(
     /** 重新读取目标现场（打开时、以及执行成功后都会走这里）。 */
     suspend fun reload() {
         loading = true
-        val ins = CommandInspector.inspect(context, parsed)
-        inspection = ins
-        schemes = CommandInspector.buildSchemes(parsed, ins)
-        // 默认选中「恢复类」方案：打开这个界面的第一诉求通常是「它改了什么、怎么回去」
-        selectedId = schemes.firstOrNull { it.tone == CommandInspector.Scheme.Tone.RECOVER }?.id
-            ?: schemes.firstOrNull()?.id
-        if (!editorTouched) custom = initialEditorText(parsed, ins)
-        loading = false
+        try {
+            val ins = CommandInspector.inspect(context, parsed)
+            inspection = ins
+            schemes = CommandInspector.buildSchemes(parsed, ins)
+            // 默认选中「恢复类」方案：打开这个界面的第一诉求通常是「它改了什么、怎么回去」
+            selectedId = schemes.firstOrNull { it.tone == CommandInspector.Scheme.Tone.RECOVER }?.id
+                ?: schemes.firstOrNull()?.id
+            if (!editorTouched) custom = initialEditorText(parsed, ins)
+        } catch (t: Throwable) {
+            // 【修复】inspect 依赖 shell 读现场（getprop / settings / dumpsys 等），
+            // 通道断开时可能抛异常。旧实现没有 try/finally，异常后 loading 永远停在
+            // true，这个弹层就一直是"正在读取现场"的转圈，关掉重开才恢复。
+            AxeronRuntimeLog.w("CommandDetailSheet", "reload failed: ${t.message}")
+        } finally {
+            loading = false
+        }
     }
 
     LaunchedEffect(raw) { reload() }

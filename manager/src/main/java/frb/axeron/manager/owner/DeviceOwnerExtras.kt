@@ -183,9 +183,21 @@ object DeviceOwnerExtras {
         val sysDpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
             ?: return TransferResult(false, "DevicePolicyManager 不可用")
         val selfPkg = context.packageName
-        val selfIsOwner = runCatching {
-            sysDpm.isDeviceOwnerApp(selfPkg) || sysDpm.isProfileOwnerApp(selfPkg)
-        }.getOrDefault(false)
+        val selfIsDo = runCatching { sysDpm.isDeviceOwnerApp(selfPkg) }.getOrDefault(false)
+        val selfIsPo = runCatching { sysDpm.isProfileOwnerApp(selfPkg) }.getOrDefault(false)
+
+        // 【本次修复 ·「很多时候转移都失败」①】
+        // AOSP transferOwnership 第一句就是
+        //   if (mParentAdmin != null) throw IllegalStateException("Cannot call transferOwnership on profile owner")
+        // 旧版把 PO 也算作 selfIsOwner，于是「只有资料所有者」的用户每次都必然失败，
+        // 而且界面只能显示一段英文。这里提前拦下，给出可操作的中文说明。
+        if (selfIsPo && !selfIsDo) {
+            return TransferResult(
+                false,
+                "当前应用只是「资料所有者(PO)」，系统不允许由 PO 转移设备所有者身份。" +
+                        "请先以设备所有者（DO）方式激活，再来转移。"
+            )
+        }
 
         // 【v1.4.1 修复 · 双通道】转移必须由「当前的 Owner 身份」发起，
         // 所以这里先判定本应用实际是哪一种身份，再决定用哪个 DPM / 哪个 admin：
@@ -195,9 +207,14 @@ object DeviceOwnerExtras {
         // 旧版只走 ①，Dhizuku 用户永远看到「当前应用不是设备所有者，无法转移」。
         val dpm: DevicePolicyManager
         val admin: ComponentName
-        if (selfIsOwner) {
+        if (selfIsDo) {
             dpm = sysDpm
-            admin = DeviceOwnerState.admin
+            // 【本次修复 ·「很多时候转移都失败」②】admin 必须与系统里「当前真实的 DO 组件」完全一致。
+            // 旧版固定用 DeviceOwnerState.admin（本应用唯一的 receiver），一旦真实 owner
+            // 组件与它不同（临时 DO、换包名重建、升级后组件名变化），
+            // getActiveAdminForCallerLocked 会直接抛 SecurityException ——
+            // 表现就是「点哪个目标都失败」。这里优先向系统要真实组件，取不到才回退。
+            admin = realOwnerComponent(sysDpm) ?: DeviceOwnerState.admin
         } else {
             val elevated = DeviceOwnerPrivilege.getDeviceOwnerDpm(context)
                 ?: return TransferResult(
@@ -211,12 +228,22 @@ object DeviceOwnerExtras {
             admin = owner
         }
 
+        // 【本次修复 ·「很多时候转移都失败」③】目标必须**已经是已激活的设备管理员**。
+        // AOSP 的 findAdmin(target) 只在「已激活 admin 列表」里查找目标，找不到就抛
+        // IllegalArgumentException("Unknown admin")。旧版注释里「transferOwnership 会
+        // 自己解析接收器并顺手激活」的假设是错的 —— 于是列表里点哪个都失败。
+        // DO 有权直接激活任意设备管理员，这里补上这一步（已激活则跳过）。
+        val alreadyActive = runCatching { dpm.isAdminActive(target) }.getOrDefault(false)
+        if (!alreadyActive) {
+            val err = setActiveAdminCompat(dpm, target, true)
+            if (err != null) {
+                val why = friendlyTransferError(err)
+                return TransferResult(false, "无法先把目标激活为设备管理员：$why")
+            }
+        }
+
         return try {
             @Suppress("NewApi")
-            // 【v1.4.1 修复 · 总失败】这里不再要求目标「已被激活为设备管理员」。
-            // AOSP transferOwnership 内部会用 findAdmin(target) 解析接收器，
-            // 再由 setDeviceOwner 把目标激活；旧版的 isAdminActive 前置校验
-            // 会把所有未激活的候选全部挡掉，表现就是「点哪个都失败」。
             dpm.transferOwnership(admin, target, null)
             LOGGER.i("transferOwnership OK -> $target (admin=$admin)")
             // 复查：目标是否已成为新的 Owner
@@ -228,6 +255,8 @@ object DeviceOwnerExtras {
             }
         } catch (t: Throwable) {
             LOGGER.w("transferOwnership failed: ${t.message}")
+            // 若目标是我们刚刚临时激活的，失败后回滚，避免在系统里留下多余的设备管理员
+            if (!alreadyActive) removeActiveAdminCompat(dpm, target)
             TransferResult(false, friendlyTransferError(t))
         }
     }
@@ -240,16 +269,106 @@ object DeviceOwnerExtras {
      *  - `java.lang.IllegalArgumentException: Provided target is not a device admin active on the calling user.`
      *  - `java.lang.SecurityException: Only the shell can transfer ownership`（部分 ROM 定制）
      */
+// ---------------------------------------------------------------------
+    // 隐藏 API 兼容层（本批新增）
+    //
+    // 说明：下面三个方法在 AOSP 里是 @SystemApi / @hide，**不在公开 SDK 的
+    // android.jar 中**。直接调用会让 CI 的 compileOfficialReleaseKotlin 报
+    // 「Unresolved reference」（本批就踩了这一次）。本项目已全局豁免 hiddenapi，
+    // 因此统一用反射调用，跨版本也更稳。
+    // ---------------------------------------------------------------------
+
+    /**
+     * 反射调用 `DevicePolicyManager#setActiveAdmin(ComponentName, boolean)`。
+     *
+     * @return null = 调用成功；非 null = 原始异常（交给调用方翻译成中文）。
+     */
+    private fun setActiveAdminCompat(
+        dpm: DevicePolicyManager,
+        admin: ComponentName,
+        replacing: Boolean
+    ): Throwable? = try {
+        DevicePolicyManager::class.java
+            .getMethod(
+                "setActiveAdmin",
+                ComponentName::class.java,
+                Boolean::class.javaPrimitiveType!!
+            )
+            .apply { isAccessible = true }
+            .invoke(dpm, admin, replacing)
+        null
+    } catch (t: Throwable) {
+        t
+    }
+
+    /** 反射调用 `DevicePolicyManager#removeActiveAdmin(ComponentName)`（同样是 @SystemApi）。 */
+    private fun removeActiveAdminCompat(dpm: DevicePolicyManager, admin: ComponentName) {
+        runCatching {
+            DevicePolicyManager::class.java
+                .getMethod("removeActiveAdmin", ComponentName::class.java)
+                .apply { isAccessible = true }
+                .invoke(dpm, admin)
+        }
+    }
+
+    /**
+     * 取系统里「真实的 Device Owner 组件」。
+     *
+     * `getDeviceOwnerComponentOnAnyUser`（@SystemApi）与
+     * `getDeviceOwnerComponentOnCallingUser`（公开）在不同 SDK 的 android.jar 中
+     * 可见性并不一致，因此两者都用反射尝试；全部失败返回 null，由调用方回退。
+     */
+    private fun realOwnerComponent(dpm: DevicePolicyManager): ComponentName? {
+        val candidates = listOf(
+            "getDeviceOwnerComponentOnAnyUser",
+            "getDeviceOwnerComponentOnCallingUser"
+        )
+        for (name in candidates) {
+            val c = runCatching {
+                DevicePolicyManager::class.java
+                    .getMethod(name)
+                    .apply { isAccessible = true }
+                    .invoke(dpm) as? ComponentName
+            }.getOrNull()
+            if (c != null) return c
+        }
+        return null
+    }
+
+    /**
+     * 把 `transferOwnership` 抛出的英文异常翻译成可操作的中文原因。
+     *
+     * 常见真实报错（AOSP `DevicePolicyManagerService`）：
+     *  - `IllegalArgumentException: Provided target does not support ownership transfer.`
+     *  - `IllegalArgumentException: Unknown admin`（目标尚未被激活为设备管理员）
+     *  - `SecurityException: Only the shell can transfer ownership`（部分 ROM 定制）
+     */
     private fun friendlyTransferError(t: Throwable): String {
-        val raw = t.message ?: t.javaClass.simpleName
+        // 【本次修复 ·「失败但什么都不说」】
+        // Binder 调用把服务端异常包了一层（ParcelableException / RuntimeException），
+        // 只看第一层 message 经常是空串 —— 界面于是显示「转移失败：」后面什么都没有。
+        // 这里沿 cause 链找第一条非空 message，把真实原因完整带出来。
+        val chain = generateSequence(t) { it.cause }.toList()
+        val raw = chain.mapNotNull { e -> e.message?.takeIf { it.isNotBlank() } }.firstOrNull()
+            ?: t.javaClass.simpleName
         val low = raw.lowercase()
         return when {
             low.contains("support ownership transfer") || low.contains("does not support") ->
                 "目标应用未声明「支持接收设备所有者身份」（device_admin.xml 缺少 " +
                         "<support-transfer-ownership/>），系统拒绝转移。请换一个目标应用。"
 
-            low.contains("not a device admin") || low.contains("no active admin") ->
-                "目标不是有效的设备管理组件，系统无法把所有者身份交给它。"
+            // 账户闸：AOSP 在转移时也会做设备所有者前置校验，
+            // 有账户的机器一定被拒（与 dpm set-device-owner 同一套规则）。
+            low.contains("account") ->
+                "设备上还有账户（系统账号 / 应用账号都算），Android 禁止在此时转移设备所有者。" +
+                        "请先在系统设置里退出全部账户，再回来重试。"
+
+            low.contains("unknown admin") || low.contains("not a device admin") ||
+                    low.contains("active admin") ->
+                "目标不是有效的设备管理组件（或未能被激活为设备管理员），系统无法把所有者身份交给它。"
+
+            low.contains("profile owner") ->
+                "当前应用是资料所有者（PO），系统不允许由 PO 转移设备所有者身份。"
 
             low.contains("only the shell") ->
                 "该系统 ROM 限定只能由 shell 转移所有者。请改用电脑执行 adb shell dpm 相关命令。"

@@ -123,7 +123,6 @@ import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import frb.axeron.manager.ai.AIChatService
 import frb.axeron.manager.ai.AIConfigStore
 import frb.axeron.manager.ai.AiTrace
-import frb.axeron.manager.ai.axkey.AxKeyProvider
 import frb.axeron.manager.ui.component.ElevatedCard
 import frb.axeron.manager.ui.component.LocalBottomBarInset
 import frb.axeron.manager.ui.util.LocalSnackbarHost
@@ -184,8 +183,8 @@ fun ModuleDevScreen(navigator: DestinationsNavigator) {
     var opened by remember { mutableStateOf<ModuleDevStore.Project?>(null) }
     var editingPath by remember { mutableStateOf<String?>(null) }
     var showCreate by remember { mutableStateOf(false) }
-    // 【1.5.0】导入模块：选一个 zip → 解压成工程目录；按 module.prop 自动判定
-    // 「运行时模块 / shell 模块」，导入后停在主页，不自动进入工程。
+    // 【1.5.0】导入模块：选一个 zip → 解压成工程目录；按 module.prop 判定是否是模块包，
+    // 导入后停在主页，不自动进入工程。
     var importingModule by remember { mutableStateOf(false) }
     val importContext = LocalContext.current
     val moduleZipImporter = rememberLauncherForActivityResult(
@@ -1469,8 +1468,6 @@ private fun AiAssistTab(
         scope.launch(Dispatchers.IO) { saveSnapshot(pid, sid, snapshot) }
     }
     val listState = rememberLazyListState()
-    // 【1.4.1】本页自己的模型选择（只影响「制作模块」，其他界面在对话页选）
-    var showModelPicker by remember { mutableStateOf(false) }
 
     // ---------- 【1.4.2】制作模块对话：附件 / 推理档位 / 可中断 ----------
     val context = LocalContext.current
@@ -1601,12 +1598,11 @@ private fun AiAssistTab(
     }
 
     // 【1.4.3 修复】状态条显示「实际生效的路由」。
-    // 旧实现写死「官方 · 模型名」，用户关掉官方默认 AI、改用自定义 API 后，
-    // 界面仍显示官方模型（与实际请求路由不一致）。
+    // 【1.5.0】只剩「用户自己的 API」一条路由：网址 + Key 齐全即视为已配置，
+    // 未配置时明确显示「未配置」，引导去「云端模型」页填写。
     val modelLabel = AIConfigStore.chatRouteLabel(AIConfigStore.AiPurpose.MODULE_DEV)
-    // 连接状态按真实路由判断：自定义 API 只要网址 + Key 齐全就算已配置，
-    // 不再因为「中转站没连」而误显示「未连接」。
-    val officialConnected =
+    // 连接状态按真实路由判断：自定义 API 只要网址 + Key 齐全就算已配置。
+    val cloudReady =
         AIChatService.isCloudConfigured(AIConfigStore.AiPurpose.MODULE_DEV)
 
     // 【1.4.3】聊天记录抽屉（原「云端对话」页的左抽屉）：只在抽屉打开时吃手势，
@@ -1847,14 +1843,13 @@ private fun AiAssistTab(
                         }
                     }
                 }
-                // 第二行：路由状态点 + 模型名，点整行换「制作模块」用的模型
+                // 第二行：路由状态点 + 模型名（【1.5.0】官方模型选择已移除，
+                // 模型在「云端模型」页用自己的 API 配置里选，这里只显示状态）
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(start = 22.dp, top = 2.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable { showModelPicker = true }
                         .padding(horizontal = 4.dp, vertical = 2.dp),
                 ) {
                     Box(
@@ -1862,7 +1857,7 @@ private fun AiAssistTab(
                             .size(6.dp)
                             .clip(CircleShape)
                             .background(
-                                if (officialConnected) {
+                                if (cloudReady) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.error
@@ -1871,9 +1866,9 @@ private fun AiAssistTab(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        text = if (officialConnected) modelLabel else "$modelLabel · 未配置",
+                        text = if (cloudReady) modelLabel else "$modelLabel · 未配置",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (officialConnected) {
+                        color = if (cloudReady) {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         } else {
                             MaterialTheme.colorScheme.error
@@ -1882,68 +1877,11 @@ private fun AiAssistTab(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = "切换模型",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
                 }
             }
         }
 
-        if (showModelPicker) {
-            AlertDialog(
-                onDismissRequest = { showModelPicker = false },
-                title = { Text("制作模块用的模型") },
-                text = {
-                    Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
-                        AIConfigStore.officialModelGroups.forEach { group ->
-                            Text(
-                                text = group.title,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
-                            )
-                            group.options.forEach { opt ->
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            AIConfigStore.setOfficialModelName(opt.value)
-                                            showModelPicker = false
-                                        }
-                                        .padding(vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Text(
-                                        text = opt.displayName,
-                                        modifier = Modifier.weight(1f),
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                    if (AIConfigStore.officialModelName == opt.value) {
-                                        Icon(
-                                            Icons.Filled.Check,
-                                            contentDescription = "当前",
-                                            modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        Text(
-                            text = "只影响「制作模块」；其他界面在对话页选择模型。",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { showModelPicker = false }) { Text("关闭") }
-                },
-            )
-        }
+        // 【1.5.0】「制作模块用的模型」弹窗已移除：不再有官方模型可选。
 
         if (showReason) {
             DevReasonSheet(onDismiss = { showReason = false })
@@ -2056,7 +1994,7 @@ private fun AiAssistTab(
         // 旧实现只在点发送后弹一次 snackbar，用户很容易错过，主观感受就是「点了没反应」。
         val blockReason: String? = when {
             project == null -> "未选择工程：请先回到「模块开发」新建或打开一个工程"
-            !officialConnected -> "未连接官方 AI：请先到「AI 引擎 → 连接官方 AI（中转站）」点击连接"
+            !cloudReady -> "未配置 API 密钥：请先到「AI 引擎 → 云端模型」填写你自己的 API 网址与 Key"
             else -> null
         }
         if (blockReason != null) {
@@ -2277,30 +2215,15 @@ private fun AiAssistTab(
                                     }
                                 job = scope.launch {
                                     try {
-                                        // 【1.4.3 修复】只有走官方中转站时才需要先换取日钥。
-                                        // 自定义 API 路由不依赖中转站；旧实现无条件 connect，
-                                        // 会把纯自定义环境下的消息误拦成「未连接到官方 AI」。
-                                        if (AIConfigStore.usesOfficialChatRoute) {
-                                            when (val r = AxKeyProvider.connect(forceRefresh = false)) {
-                                                is AxKeyProvider.ConnectResult.Fail -> {
-                                                    messages = messages.toMutableList().also {
-                                                        it[aiIdx] = it[aiIdx].copy(
-                                                            content = "未连接到官方 AI：${r.message}\n\n" +
-                                                                "请先到「AI 引擎 → 连接官方 AI（中转站）」" +
-                                                                "连接成功后再发送；或在 AI 设置里改用自定义 API。",
-                                                        )
-                                                    }
-                                                    return@launch
-                                                }
-                                                is AxKeyProvider.ConnectResult.Ok -> Unit
-                                            }
-                                        }
+                                        // 【1.5.0】官方聊天链路已移除：不再需要先换取设备日钥，
+                                        // 所有请求都直接使用用户自己填的 API 网址 / Key。
                                         val system = withContext(Dispatchers.IO) {
                                             // 把「本次附带几张图」告诉模型，VISION 用序号指向附图。
                                             ModuleDevStore.moduleDevSystemPrompt(attachedImages = imgs.size)
                                         }
-                                        // 上下文放进用户消息：官方模型对 system 只保留 1200 字符，
-                                        // 对 prompt 有 6000 字符上限，buildAiContext 已按 3500 字符裁剪。
+                                        // 【1.5.0】上下文放进用户消息：工程上下文由
+                                        // ModuleDevStore.buildAiContext 生成（内部按 AI_TOTAL_CHARS 限长），
+                                        // 历史轮数由「对话设置」控制（0 = 不裁）。
                                         val promptWithContext = withContext(Dispatchers.IO) {
                                             buildString {
                                                 // 只带当前模块的记忆（DevMemoryStore 按工程隔离）
@@ -2347,16 +2270,14 @@ private fun AiAssistTab(
                                                 }
                                             },
                                             images = imgs,
-                                            // 「制作模块」是唯一走中转站（动态日钥）的入口；
-                                            // 其余 AI 功能默认直连 NVIDIA（见 AIConfigStore.AiPurpose）。
+                                            // 【1.5.0】所有用途统一走用户自己的 API 密钥；
+                                            // AiPurpose 仅为签名兼容保留。
                                             purpose = AIConfigStore.AiPurpose.MODULE_DEV,
                                         )
                                         // 【1.4.2】首轮流式一结束就复位发送键：
                                         // 后续的解析/写盘/按格式重试都不该再占用这个按钮。
                                         sending = false
-                                        // 用量写进「这次实际打到哪个地址」对应的桶。
-                                        // 本页按 MODULE_DEV 路由走中转站，但仍读 lastOfficial，
-                                        // 避免官方取钥失败退回其它路由时算错桶。
+                                        // 【1.5.0】用量写进「自定义 API」桶：官方聊天链路已移除，lastOfficial 恒为 false。
                                         if (full != null) {
                                             AIConfigStore.addUsage(
                                                 promptWithContext.length,
@@ -3510,7 +3431,6 @@ private fun CreateProjectDialog(
                                     ModuleDevStore.Template.SCRIPT -> Icons.Filled.Terminal
                                     ModuleDevStore.Template.SERVICE -> Icons.Filled.Build
                                     ModuleDevStore.Template.OVERLAY -> Icons.Filled.Layers
-                                    ModuleDevStore.Template.RUNTIME -> Icons.Filled.Extension
                                     ModuleDevStore.Template.BLANK -> Icons.Filled.Description
                                 },
                                 contentDescription = null,
@@ -3915,10 +3835,9 @@ private fun DevToolListSheet(onDismiss: () -> Unit) {
 private fun DevVisionSheet(
     onDismiss: () -> Unit,
 ) {
-    val officialAiOn = AIConfigStore.useOfficialAi
     var enabled by remember { mutableStateOf(AIConfigStore.visionEnabled) }
-    // 【1.4.9】nemotron 辅助受官方默认 AI 联动：官方关闭时开关置灰、强制关闭。
-    // 存档里的 visionUseOfficial 不改写：重新打开官方 AI 后，原来的选择自动恢复。
+    // 【1.5.0】识图是唯一保留的官方能力，不再与任何总开关联动：
+    // 打开 → 用官方视觉模型（nemotron）；关闭 → 用下面自己填的识图 API。
     var useOfficial by remember {
         mutableStateOf(AIConfigStore.visionUseOfficialEffective)
     }
@@ -3926,7 +3845,7 @@ private fun DevVisionSheet(
     var baseUrl by remember { mutableStateOf(AIConfigStore.visionBaseUrl) }
     var apiKey by remember { mutableStateOf(AIConfigStore.visionApiKey) }
     var model by remember { mutableStateOf(AIConfigStore.visionModel) }
-    val showCustom = !officialAiOn || !useOfficial
+    val showCustom = !useOfficial
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("AI 识图辅助") },
@@ -3963,21 +3882,15 @@ private fun DevVisionSheet(
                                 style = MaterialTheme.typography.bodyMedium,
                             )
                             Text(
-                                text = if (officialAiOn) {
-                                    "使用官方默认 AI 的视觉模型" +
-                                        "（${AIConfigStore.OFFICIAL_VISION_MODEL}），" +
-                                        "走中转站，无需再填 Key。"
-                                } else {
-                                    "官方默认 AI 已关闭：该辅助强制关闭且无法开启；" +
-                                        "先打开官方默认 AI，再回来开启它。"
-                                },
+                                text = "使用官方视觉模型" +
+                                    "（${AIConfigStore.OFFICIAL_VISION_MODEL}），" +
+                                    "走中转站，无需再填 Key。",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Switch(
-                            checked = useOfficial && officialAiOn,
-                            enabled = officialAiOn,
+                            checked = useOfficial,
                             onCheckedChange = {
                                 useOfficial = it
                                 AIConfigStore.setVisionUseOfficial(it)
@@ -3987,13 +3900,11 @@ private fun DevVisionSheet(
                     Spacer(Modifier.height(8.dp))
                     if (showCustom) {
                         Text("自定义识图 API", style = MaterialTheme.typography.labelMedium)
-                        if (!officialAiOn) {
-                            Text(
-                                text = "官方默认 AI 未开启：识图使用下面这组自定义 API。",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Text(
+                            text = "已关闭官方视觉模型：识图使用下面这组自定义 API。",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         Spacer(Modifier.height(4.dp))
                         Row(
                             modifier = Modifier
@@ -4038,7 +3949,7 @@ private fun DevVisionSheet(
                         )
                     } else {
                         Text(
-                            text = "当前：官方默认 AI · nemotron-3.5-super-vl（走中转站日钥，无需填 Key）",
+                            text = "当前：官方视觉模型 · nemotron（走中转站，无需填 Key）",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

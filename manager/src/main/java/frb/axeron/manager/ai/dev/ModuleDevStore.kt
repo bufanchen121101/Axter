@@ -23,7 +23,7 @@ import java.util.zip.ZipOutputStream
  * 设计要点（为什么这么存）：
  *  - 工程放在 App 私有目录 `files/module_dev/<模块id>/`：**不需要任何存储权限**，
  *    沙箱内可任意增删文件，也不会被用户误删。
- *  - 运行时模块目录 `/data/user_de/0/com.android.shell/axeron/runtime_plugins/<id>`
+ *  - 模块目录 `/data/user_de/0/com.android.shell/axeron/plugins/<id>`
  *    对 App 进程不可读（SELinux `shell_data_file` vs `untrusted_app`），因此「安装」
  *    不做直接写入，而是**导出 zip 到系统下载目录**，再由用户通过模块页 `+` 安装
  *    （走既有安装链路，签名/校验/备份都不变）。
@@ -55,7 +55,7 @@ object ModuleDevStore {
     /** AI 上下文中，单个文件正文的最大字符数。 */
     private const val AI_FILE_CHARS = 1500
 
-    /** AI 上下文总字符上限（放进用户消息，官方模型对 prompt 有 6000 字符上限）。 */
+    /** AI 上下文总字符上限（放进用户消息；控制单次请求体积，避免上下文过长拖慢或超限）。 */
     private const val AI_TOTAL_CHARS = 3500
 
     /** 导出目录名：/storage/emulated/0/AxManagerD（用户指定的固定位置）。 */
@@ -96,7 +96,6 @@ object ModuleDevStore {
         SCRIPT("脚本模块", "module.prop + action.sh（点「运行」时执行）"),
         SERVICE("常驻模块", "module.prop + service.sh（后台常驻）+ action.sh + uninstall.sh"),
         OVERLAY("覆盖模块", "module.prop + capabilities=overlay + overlay/ 目录"),
-        RUNTIME("运行时模块", "module.prop + runtime.json + onactivate.sh + onstop.sh（+ entry.sh 常驻）"),
         BLANK("空白工程", "只生成 module.prop，其余自己写"),
     }
 
@@ -121,8 +120,8 @@ object ModuleDevStore {
     /**
      * 导入 zip 的结果。
      *
-     * [kind] 是按 module.prop 判定的模块类型（运行时模块 / shell 模块），
-     * 界面直接显示，用户不必自己分辨。
+     * [kind] 是按 module.prop 判定的模块类型（shell 模块），
+     * 界面直接显示。
      */
     data class ImportResult(
         val project: Project,
@@ -272,7 +271,6 @@ object ModuleDevStore {
         Template.SCRIPT -> "script_module"
         Template.SERVICE -> "service_module"
         Template.OVERLAY -> "overlay_module"
-        Template.RUNTIME -> "runtime_module"
         Template.BLANK -> "blank_module"
     }
 
@@ -374,19 +372,6 @@ object ModuleDevStore {
                 ov.mkdirs()
                 writeText(File(ov, "README.txt"), TEMPLATE_OVERLAY_README)
             }
-            Template.RUNTIME -> {
-                // 运行时模块：管理器按 module.prop 里的 `AxmanagerdID=runtime` 识别，
-                // 并要求 module.prop / runtime.json / onactivate.sh / onstop.sh 四个文件；
-                // runModel=DAEMON/HYBRID 时还要 entry.sh（且必须自己写 entry.pid）。
-                val ok = writeScript(dir, "onactivate.sh", TEMPLATE_ON_ACTIVATE, id) &&
-                        writeScript(dir, "onstop.sh", TEMPLATE_ON_STOP, id) &&
-                        writeScript(dir, "entry.sh", TEMPLATE_RUNTIME_ENTRY, id) &&
-                        writeText(File(dir, "runtime.json"), TEMPLATE_RUNTIME_JSON)
-                if (!ok) {
-                    dir.deleteRecursively()
-                    return Result.failure(IOException("写入运行时模块文件失败"))
-                }
-            }
             Template.BLANK -> Unit
         }
         val project = toProject(dir) ?: return Result.failure(IOException("工程创建后无法读取"))
@@ -403,8 +388,7 @@ object ModuleDevStore {
      *  - 必须有 module.prop，否则判定「不是模块包」；
      *  - 目录名取 module.prop 的 id（非法/冲突时自动派生），不覆盖已有工程。
      *
-     * 分类依据与运行时模块校验一致：module.prop 有 `AxmanagerdID=runtime`（或带 runtime.json）
-     * → 运行时模块；否则 → shell 模块。
+     * 分类：导入的工程统一按 shell 模块处理。
      */
     fun importModuleZip(sourceName: String?, bytes: ByteArray): Result<ImportResult> {
         if (bytes.isEmpty()) return Result.failure(IllegalArgumentException("文件内容为空"))
@@ -507,9 +491,8 @@ object ModuleDevStore {
             runCatching { dir.deleteRecursively() }
             return Result.failure(IOException("没有写入任何文件"))
         }
-        val isRuntime = prop["AxmanagerdID"].equals("runtime", true) ||
-            stripped.keys.any { it.equals("runtime.json", true) }
-        val kind = if (isRuntime) "运行时模块" else "shell 模块"
+        // 【运行时模块体系已移除】导入的工程统一按 shell 模块处理。
+        val kind = "shell 模块"
         val note = if (prop["axeronPlugin"].isNullOrBlank()) {
             "module.prop 缺 axeronPlugin 字段，安装前需补 axeronPlugin=12"
         } else {
@@ -938,9 +921,7 @@ object ModuleDevStore {
 
         val priority = listOf(
             "module.prop", "action.sh", "service.sh", "customize.sh",
-            "uninstall.sh", "post-fs-data.sh",
-            // 运行时模块关键文件：不列出来的话 AI 看不到它们，改起来只能凭空猜。
-            "runtime.json", "onactivate.sh", "onstop.sh", "entry.sh"
+            "uninstall.sh", "post-fs-data.sh"
         )
         val files = nodes.filter { !it.isDir }
         val chosen = ArrayList<Node>()
@@ -980,14 +961,12 @@ object ModuleDevStore {
     /**
      * 模块开发规范（AI 的 system prompt）。
      *
-     * 注意：官方免费模型对 system 只保留 1200 字符（见 AIChatService 的裁剪逻辑），
-     * 所以这里必须写得足够短；工程上下文用 [buildAiContext] 拼进用户消息
-     * （prompt 上限 6000 字符）。
+     * 写得精简是为了省 token、让模型更快进入任务；工程上下文用 [buildAiContext]
+     * 拼进用户消息，不再依赖任何「官方模型专用」的长度限制。
      */
     fun moduleDevSystemPrompt(attachedImages: Int = 0): String = buildString {
         // 【1.5.0】极简提示词：只讲身份、边界、两类模块的必需文件与写文件协议。
-        // 官方免费模型对 system 只保留 1200 字符，所以这里不写任何废话；
-        // 工程上下文仍由 [buildAiContext] 拼进用户消息。
+        // 提示词越短越省 token，工程上下文仍由 [buildAiContext] 拼进用户消息。
         val visionOk = AIConfigStore.visionAvailable()
         val isRoot = runCatching { Axeron.getAxeronInfo().isRoot() }.getOrDefault(false)
         appendLine("你是 axmd 小助手，只负责帮用户制作 AxManagerD 模块。用中文简短回答，不聊其它话题。")
@@ -995,12 +974,12 @@ object ModuleDevStore {
         // 实测经常被忽略 —— 模型会一次性堆一串工具标记，用户看不到任何过程说明。
         appendLine("【铁律】调用任何工具、写任何文件之前，必须先输出一行中文说明（我要做什么、为什么），然后才写工具标记；禁止不说明就直接堆工具。一次只做一件事，拿到结果再继续。")
         if (isRoot) {
-            appendLine("当前权限：root（uid 0）。可直接读写系统分区，但改前必须备份原值，并在 onstop/uninstall 里还原。")
+            appendLine("当前权限：root（uid 0）。可直接读写系统分区，但改前必须备份原值，并在 uninstall 里还原。")
         } else {
             appendLine("当前权限：shell（uid 2000）。只能读写模块自己的目录；改系统只能用 settings/setprop/cmd 等公开接口，不能直接读写 /data 系统分区。")
         }
         appendLine("1) shell 模块：module.prop（id/name/version/versionCode/author/description/axeronPlugin=12 必填）+ action.sh（点「运行」执行，必须退出）；常驻再加 service.sh（前台循环、trap TERM、单实例）+ uninstall.sh。")
-        appendLine("2) 运行时模块：module.prop 再加 AxmanagerdID=runtime，另需 runtime.json + onactivate.sh（快退出）+ onstop.sh（还原改动）；常驻再加 entry.sh，必须自己写 entry.pid、退出时删掉。")
+        appendLine("2) 脚本模块（直接运行 .sh）：用户导入单个 .sh 就是一个模块，不需要 module.prop；脚本里可用 # name: / # author: / # version: / # description: / # brand: 注释声明元数据（读不到就显示未知，不影响运行）。")
         appendLine("脚本首行 #!/system/bin/sh，不用 bash；必须幂等；改系统前先备份；临时文件只写 /data/local/tmp。")
         appendLine("写文件用下面的格式，一块一个文件，块外可以解释：")
         appendLine("<<<FILE:相对路径>>>")
@@ -1100,13 +1079,6 @@ object ModuleDevStore {
             sb.appendLine("capabilities=overlay")
             sb.appendLine("priority=100")
         }
-        if (template == Template.RUNTIME) {
-            // 运行时模块的识别位 + 校验字段。
-            // minManagerCode 取 9：既满足当前（12）也兼容较早的 9 版本管理器。
-            sb.appendLine("AxmanagerdID=runtime")
-            sb.appendLine("minManagerCode=9")
-            sb.appendLine("aliveCheckIntervalMs=8000")
-        }
         return sb.toString()
     }
 
@@ -1128,7 +1100,7 @@ object ModuleDevStore {
         #!/system/bin/sh
         # 用户点「运行」时执行本脚本；必须执行完就退出（不要在这里写死循环）。
         # 参数由「运行」传入，可能为空；用 "${'$'}@" 透传可保留空格。
-        # 自己所在目录的标准写法（普通模块在 plugins/<id>，不是 runtime_plugins）：
+        # 自己所在目录的标准写法（普通模块在 plugins/<id>）：
         MODDIR="$(cd "$(dirname "${'$'}0")" 2>/dev/null && pwd)"
         [ -n "${'$'}MODDIR" ] || MODDIR="/data/user_de/0/com.android.shell/axeron/plugins/%MOD_ID%"
 
@@ -1251,59 +1223,8 @@ object ModuleDevStore {
         echo "[uninstall] 清理完成"
         exit 0
     """.trimIndent()
-
-    /** 运行时模块：采集/触发声明。 */
-    private val TEMPLATE_RUNTIME_JSON = """
-        {
-          "schemaVersion": 1,
-          "runModel": "DAEMON",
-          "sensors": [
-            { "type": "MEMORY", "intervalMs": 30000 }
-          ],
-          "triggers": [],
-          "permissions": []
-        }
-    """.trimIndent()
-
-    /** 运行时模块：启用钩子（必须快速退出）。 */
-    private val TEMPLATE_ON_ACTIVATE = """
-        #!/system/bin/sh
-        # 启用/启动前执行；必须快速退出（管理器最多等 10 秒）。
-        MODDIR="${'$'}(cd "${'$'}(dirname "${'$'}0")" 2>/dev/null && pwd)"
-        [ -n "${'$'}MODDIR" ] || MODDIR="${'$'}AX_MODULE_DIR"
-        echo "[onactivate] ${'$'}MODDIR"
-        exit 0
-    """.trimIndent()
-
-    /** 运行时模块：停用/卸载钩子。 */
-    private val TEMPLATE_ON_STOP = """
-        #!/system/bin/sh
-        # 停用/卸载/退出时执行；模块改过的东西在这里恢复。
-        MODDIR="${'$'}(cd "${'$'}(dirname "${'$'}0")" 2>/dev/null && pwd)"
-        echo "[onstop] ${'$'}MODDIR"
-        exit 0
-    """.trimIndent()
-
-    /**
-     * 运行时模块：常驻主体。
-     *
-     * 管理器用 `setsid busybox ash entry.sh` 拉起，再读模块目录里的 entry.pid
-     * 做存活探测（kill -0）。**必须自己写 entry.pid**，否则管理器只能回退
-     * pgrep，常驻模块容易被误判成「未启动」。
-     */
-    private val TEMPLATE_RUNTIME_ENTRY = """
-        #!/system/bin/sh
-        # 常驻主体：前台循环 + trap 收尾；退出时清掉 entry.pid。
-        MODDIR="${'$'}(cd "${'$'}(dirname "${'$'}0")" 2>/dev/null && pwd)"
-        [ -n "${'$'}MODDIR" ] || MODDIR="${'$'}AX_MODULE_DIR"
-        cd "${'$'}MODDIR" || exit 1
-        echo ${'$'}${'$'} > entry.pid
-        trap 'rm -f entry.pid; exit 0' INT TERM HUP
-        while true; do
-          # TODO: 在这里写你的常驻逻辑
-          sleep 30
-        done
-    """.trimIndent()
+    // （原「运行时模块」的 runtime.json / onactivate.sh / onstop.sh / entry.sh 模板
+    //  已随运行时模块体系一并移除，不再生成这些文件。）
 
     private val TEMPLATE_OVERLAY_README = """
         把要覆盖到其他软件的文件按「相对路径」放在本目录下，例如：

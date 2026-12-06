@@ -31,6 +31,7 @@ import com.ramcosta.composedestinations.annotation.RootGraph
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import frb.axeron.manager.R
 import frb.axeron.manager.ui.component.SettingsItem
+import frb.axeron.manager.ui.component.BottomInsetSnackbarHost
 import frb.axeron.manager.ui.util.LocalSnackbarHost
 import frb.axeron.manager.ui.viewmodel.ViewModelGlobal
 
@@ -49,9 +50,8 @@ fun DeveloperScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModel
                 scrollBehavior = scrollBehavior
             )
         },
-        snackbarHost = { SnackbarHost(snackBarHost) }
+        snackbarHost = { BottomInsetSnackbarHost(snackBarHost) }
     ) { paddingValues ->
-
         Column(
             modifier = Modifier
                 .padding(paddingValues)

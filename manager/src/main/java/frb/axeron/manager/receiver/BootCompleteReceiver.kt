@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.UserManager
 import android.util.Log
 import androidx.annotation.RequiresApi
 import com.topjohnwu.superuser.Shell
@@ -38,6 +39,26 @@ class BootCompleteReceiver : BroadcastReceiver() {
         if (!isBootAction) {
             return
         }
+
+        // 【1.5.0 修复】direct boot 阶段（用户还没第一次解锁）不能碰凭证加密存储。
+        //
+        // 本接收器 directBootAware=true，所以 LOCKED_BOOT_COMPLETED 会在**解锁前**到达。
+        // 而下面所有开关都存在 SharedPreferences（CE 存储）里，此时读取会直接抛
+        // IllegalStateException("SharedPreferences in credential encrypted storage are
+        // not available until after user is unlocked")，接收器崩溃、本次开机流程中断。
+        //
+        // 正确做法：LOCKED_BOOT_COMPLETED 时若尚未解锁就直接返回，等系统随后发出的
+        // BOOT_COMPLETED 再做实际工作（那时 CE 存储已可读）。
+        if (intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED) {
+            val unlocked = runCatching {
+                context.getSystemService(UserManager::class.java)?.isUserUnlocked ?: true
+            }.getOrDefault(true)
+            if (!unlocked) {
+                Log.i(TAG, "LOCKED_BOOT_COMPLETED before user unlock, wait for BOOT_COMPLETED")
+                return
+            }
+        }
+
         if (AxeronSettings.getEnableKeepAlive()) {
             try {
                 KeepAliveService.start(context)
@@ -55,12 +76,17 @@ class BootCompleteReceiver : BroadcastReceiver() {
         //
         // 现在：只要「已缓存的 shell 就是 root」或「上次启动方式记录为 ROOT」，
         // 就优先走 root 启动并 return，不再被无线调试预热分支吞掉。
-        if (AxeronSettings.getStartOnBoot() &&
-            !context.packageManager.isSafeMode && !Axeron.pingBinder() &&
-            (isRootShellCached() ||
-                AxeronSettings.getLastLaunchMode() == AxeronSettings.LaunchMethod.ROOT)
+        //
+        // 【Root 开机自启动开关】这条分支改由独立的 BOOT_START_ROOT 控制：
+        // 旧实现挂在上面的 getStartOnBoot() 上，而那个开关默认 true，等于 root 自启
+        // 无法被关掉；现在用户不开 root 自启动开关就不会走这里。
+        //
+        // 不再区分「有 root 缓存」与「没有缓存」：开关是用户显式打开的，就直接尝试一次，
+        // 有缓存时能省掉一次 su 握手，没有缓存时 su -c 兜底也能成功。
+        if (AxeronSettings.getBootStartRoot() &&
+            !context.packageManager.isSafeMode && !Axeron.pingBinder()
         ) {
-            Log.d(TAG, "startRoot (root-first boot start)")
+            Log.d(TAG, "startRoot (root boot switch, shellCached=${isRootShellCached()})")
             val pending = goAsync()
             startRoot(pending)
             return
@@ -111,7 +137,9 @@ class BootCompleteReceiver : BroadcastReceiver() {
             startAdb(context) {
                 safeFinish(pending)
             }
-        } else if (AxeronSettings.getLastLaunchMode() == AxeronSettings.LaunchMethod.ROOT) {
+        } else if (AxeronSettings.getBootStartRoot() &&
+            AxeronSettings.getLastLaunchMode() == AxeronSettings.LaunchMethod.ROOT
+        ) {
             val pending = goAsync()
             startRoot(pending)
         } else {
@@ -187,11 +215,50 @@ class BootCompleteReceiver : BroadcastReceiver() {
                 runCatching {
                     AxeronSettings.setLastLaunchMode(AxeronSettings.LaunchMethod.ROOT)
                 }.onFailure { Log.w(TAG, "setLastLaunchMode(ROOT) failed", it) }
+                // 【Root 接入】开机自启成功即确认 root 可用，写入进程内缓存，
+                // 让 PrivilegeRouter 立刻按 root 通道分派后续命令。
+                runCatching { frb.axeron.manager.util.RootManager.markGranted(true) }
             } else {
                 Log.w(TAG, "startRoot failed after retries")
             }
             safeFinish(pending)
+            // 【模块开机自启动】server 起来后把已装模块一并拉起。
+            // ksu / Magisk / APatch 是它们自己的守护进程在开机阶段直接跑 service.sh；
+            // Axter 没有内核态常驻进程，等价动作就是拉起 server 后触发 Igniter。
+            if (ok) igniteModulesAsync()
         }.start()
+    }
+
+    /**
+     * 【模块开机自启动】等 binder 就绪后触发 Igniter，让已装模块的
+     * post-fs-data.sh / system.prop / service.sh 在开机时执行一次。
+     *
+     * 与 [frb.axeron.api.Axeron] 内部那条路径的关系：server 新进程首次绑定时
+     * `bindApplication` 自己也会 ignite；这里再显式触发一次是为了兜住
+     * 「App 进程在开机阶段还没接收 binder」这种时序问题 —— Igniter 内部对已在跑
+     * 的模块会跳过（`isServiceRunning`），重复触发是安全的。
+     */
+    private fun igniteModulesAsync() {
+        Thread {
+            val deadline = System.currentTimeMillis() + 30_000
+            while (System.currentTimeMillis() < deadline && !Axeron.pingBinder()) {
+                runCatching { Thread.sleep(500) }
+            }
+            if (!Axeron.pingBinder()) {
+                Log.w(TAG, "ignite modules skipped: binder not ready")
+                return@Thread
+            }
+            // 稍等几秒：server 刚绑定时 `Axeron.bindApplication` 自己也会 ignite 一次，
+            // 错开可以避免两条 Igniter 同时扫 plugin 目录。
+            runCatching { Thread.sleep(3000) }
+            val ok = runCatching {
+                frb.axeron.api.AxeronPluginService.igniteService()
+            }.getOrElse {
+                Log.w(TAG, "ignite modules failed: ${it.message}")
+                false
+            }
+            Log.d(TAG, "ignite modules -> $ok")
+        }.apply { isDaemon = true }.start()
     }
 
     /**
@@ -240,12 +307,35 @@ class BootCompleteReceiver : BroadcastReceiver() {
         finish(AdbStateInfo.Failed(lastMessage.ifBlank { "Device Owner auto-activation failed" }))
     }
 
+    /**
+     * 【修复】无线调试预热。
+     *
+     * 旧实现是 `= runBlocking(Dispatchers.IO) { ... }`：runBlocking 只会把**协程体**
+     * 挪到 IO 线程，**调用方线程仍被同步阻塞** —— 而这里的调用方是
+     * [onReceive]（主线程）。[AdbStarter.startAdbWireless] 内部有多次探测与
+     * delay 重试，最坏几十秒，于是开机时主线程被卡住，系统直接判
+     * 「broadcast timeout」ANR。
+     *
+     * 现在改为独立后台线程执行，[onReceive] 立刻返回；异步收尾仍由
+     * `goAsync()` 拿到的 pending 在 finish 回调里 `safeFinish` 完成。
+     */
     @RequiresApi(Build.VERSION_CODES.R)
     private fun startAdb(
         context: Context,
         finish: (AdbStateInfo) -> Unit
-    ) = runBlocking(Dispatchers.IO) {
-        AdbStarter.startAdbWireless(context, finish)
+    ) {
+        Thread {
+            runCatching {
+                runBlocking(Dispatchers.IO) {
+                    AdbStarter.startAdbWireless(context, finish)
+                }
+            }.onFailure { e ->
+                Log.w(TAG, "startAdb failed: ${e.message}", e)
+                // 兜底 finish，避免 goAsync 的 pending 永远不结束（系统会因此报
+                // "BroadcastReceiver did not call finish()"）。
+                runCatching { finish(AdbStateInfo.Failed(e.message ?: "wireless adb failed")) }
+            }
+        }.apply { isDaemon = true }.start()
     }
 
     fun safeFinish(pending: PendingResult) {

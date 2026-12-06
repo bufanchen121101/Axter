@@ -53,13 +53,43 @@ object AppManageVerifier {
         false
     }
 
-    /** 包是否处于「挂起」状态（`ApplicationInfo.FLAG_SUSPENDED`）。 */
-    private fun isSuspended(pm: PackageManager, pkg: String): Boolean? = try {
-        val info = pm.getPackageInfo(pkg, 0)
-        val ai = info.applicationInfo
-        if (ai == null) null else (ai.flags and ApplicationInfo.FLAG_SUSPENDED) != 0
-    } catch (e: PackageManager.NameNotFoundException) {
-        false
+    /**
+     * 包是否处于「挂起」状态（`ApplicationInfo.FLAG_SUSPENDED`）。
+     *
+     * 【v1.5.0 修复 · 有 DO 却降档到 Shizuku(ADB) 的根因】
+     *
+     * 真机日志铁证（`com.mobiletools.systemhelper`，dumpsys：`installed=false
+     * hidden=false vHidden=1 suspended=true`）：
+     * ```
+     * 档位[设备所有者(DO)]报告成功但校验未生效 → 降档重试
+     * 档位[Shizuku(ADB)]报告成功但校验未生效 → 降档重试
+     * 结果：挂起失败：档位[Shizuku(ADB)]报告成功但校验未生效
+     * ```
+     * DO 的 DPM 明明返回 `Success: suspended`（系统里 `suspended=true`），
+     * 但「已卸载但保留数据 / 被 pm hide」的包用常规 `getPackageInfo(pkg, 0)`
+     * 读不到（抛 NameNotFoundException），旧实现把它当成「未挂起」→ 判无效 →
+     * 无谓降档到 shell，用户看到的就是「有 DO 却用的是 ADB」。
+     *
+     * 现在的三态口径（与 [verify] 的返回值语义一致）：
+     *  - 常规读法能读到 → 按 `FLAG_SUSPENDED` 如实返回 true / false（旧行为不变）；
+     *  - 常规读不到、带 `MATCH_UNINSTALLED_PACKAGES` 能读到 → 只有读到挂起标记才
+     *    返回 true，否则 **null（无法判定）**，绝不冤枉高权限档；
+     *  - 两种读法都读不到 → null（交给命令结果采信）。
+     */
+    private fun isSuspended(pm: PackageManager, pkg: String): Boolean? {
+        // ① 常规读法：对已安装且对当前调用方可见的包是权威口径
+        val direct = runCatching { pm.getPackageInfo(pkg, 0) }.getOrNull()
+        if (direct != null) {
+            val flags = direct.applicationInfo?.flags ?: 0
+            return (flags and ApplicationInfo.FLAG_SUSPENDED) != 0
+        }
+        // ② 已卸载但保留数据 / 被隐藏的包：带上 MATCH_UNINSTALLED_PACKAGES 再读一次
+        val uninstalled = runCatching {
+            pm.getPackageInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+        }.getOrNull() ?: return null
+        val flags = uninstalled.applicationInfo?.flags ?: 0
+        // 只有「确实读到挂起标记」才算确认；读不到标记时状态未知，不能断言 false
+        return if ((flags and ApplicationInfo.FLAG_SUSPENDED) != 0) true else null
     }
 
     /** 包是否处于「启用」状态（与列表页同一套判定，避免口径不一致）。 */

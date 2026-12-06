@@ -43,7 +43,6 @@ import frb.axeron.api.ai.RuleEngine
  * 集中、只读地展示三类与 AI 分析相关的「底层资料」，方便用户查阅与核对：
  *  1. AI 底层提示词（身份/环境/任务/最高权限声明，即每次对话注入的 system prompt）
  *  2. 参考代码库（内置危险规则 BUILTIN_RULES，AI 规则引擎实际匹配的依据）
- *  3. 危险代码库（用户自定义导入的规则 extraRules）
  *
  * 设计目标：全部内容一页可滚到底、分区块清晰、规则以「名称 + 风险 + 正则」逐条列出。
  */
@@ -56,7 +55,6 @@ fun AiReferenceScreen(navigator: DestinationsNavigator) {
     // 底层提示词（静态文本，仅生成一次）
     val systemPrompt = remember { AIEnvironment.systemDeclaration() }
     val builtinRules = remember { RuleEngine.getBuiltinRules() }
-    val extraRules = remember { RuleEngine.getExtraRules() }
 
     Scaffold(
         topBar = {
@@ -92,14 +90,6 @@ fun AiReferenceScreen(navigator: DestinationsNavigator) {
             ReferenceSectionTitle("2. 参考代码库（内置危险规则）")
             SectionHint("规则引擎实际匹配的「内置参考代码库」，共 ${builtinRules.size} 条。命中即会参与风险判定。")
             RuleList(builtinRules)
-
-            ReferenceSectionTitle("3. 危险代码库（自定义规则）")
-            SectionHint("用户自行导入的危险规则，共 ${extraRules.size} 条。与内置规则一起参与匹配。")
-            if (extraRules.isEmpty()) {
-                SectionHint("暂无自定义规则。可在「危险代码库」界面导入 JSON 规则。")
-            } else {
-                RuleList(extraRules)
-            }
 
             Spacer(Modifier.size(24.dp))
         }

@@ -9,31 +9,50 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.CornerSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeveloperMode
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Extension
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -53,12 +72,13 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -75,12 +95,14 @@ import frb.axeron.manager.R
 import com.ramcosta.composedestinations.generated.destinations.AiHubScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.AIMainScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.ModuleDevScreenDestination
+import com.ramcosta.composedestinations.generated.destinations.ScriptRunScreenDestination
 import frb.axeron.manager.ui.component.LocalBottomBarInset
 import frb.axeron.manager.ui.component.AxSnackBarHost
 import frb.axeron.manager.ui.component.SearchAppBar
 import frb.axeron.manager.ui.component.SettingsItem
 import frb.axeron.manager.ui.component.rememberLoadingDialog
-import frb.axeron.manager.features.runtime.RuntimeModuleService
+import frb.axeron.manager.features.script.ScriptPermission
+import frb.axeron.manager.features.script.ScriptStore
 import frb.axeron.manager.ui.screen.FlashIt
 import frb.axeron.manager.ui.util.LocalSnackbarHost
 import frb.axeron.manager.ui.viewmodel.PluginViewModel
@@ -118,17 +140,47 @@ fun PluginScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGlo
     val listState = rememberLazyListState()
     var showFab by remember { mutableStateOf(true) }
 
-    // 分区：0 = shell 模块（普通插件），1 = 运行时模块
+    // 分区：0 = shell 模块（原有插件体系，保持不动），1 = 脚本模块（.sh 直接运行）
     var section by rememberSaveable { mutableIntStateOf(0) }
-    val sections = listOf("shell模块", "运行时模块")
 
-    // 进入页面 / 切到运行时模块分区时，确保服务在跑并重扫一次目录。
-    val runtimeContext = LocalContext.current
-    LaunchedEffect(section) {
-        if (section == 1) {
-            runCatching { RuntimeModuleService.start(runtimeContext) }
-            runCatching { RuntimeModuleService.rescan(runtimeContext) }
+    // ── 脚本分区状态 ────────────────────────────────────────────────
+    // scriptRefresh：导入 / 写指令成功后自增，驱动脚本列表重扫
+    var scriptRefresh by remember { mutableIntStateOf(0) }
+    // showScriptMenu：右下角按钮是否已展开成「写指令 / 导入模块」两项
+    var showScriptMenu by remember { mutableStateOf(false) }
+    var showCommandDialog by remember { mutableStateOf(false) }
+    var showPermissionDialog by remember { mutableStateOf(false) }
+    var pendingPermission by remember { mutableStateOf(ScriptPermission.ROOT) }
+    // 导入前在「运行权限」弹窗里勾的「安装后运行」
+    var pendingAutoRun by remember { mutableStateOf(false) }
+    // 导入完成后要立刻跑一次的脚本 id（只有勾了「安装后运行」才有值）
+    var scriptAutoRunId by remember { mutableStateOf<String?>(null) }
+
+    // 【脚本模块】导入脚本：先弹「选择运行权限」，用户确认后再选文件。
+    // launcher 放在页面顶层，弹窗与悬浮按钮都用同一个实例。
+    val scriptImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val module = ScriptStore.importFromUri(context, uri, pendingPermission)
+        if (module != null) {
+            // 导入时勾了「安装后运行」→ 导入完成后立刻跑一次，输出回填到该卡片
+            if (pendingAutoRun) scriptAutoRunId = module.id
+            scriptRefresh++
+            Toast.makeText(
+                context,
+                "已导入：${module.name}（作者 ${module.author ?: "未知"}）",
+                Toast.LENGTH_SHORT
+            ).show()
+        } else {
+            Toast.makeText(context, "导入失败：文件为空或无法读取", Toast.LENGTH_LONG).show()
         }
+    }
+
+    // 切分区时把悬浮菜单收起，并恢复悬浮按钮（原 v1.4.0 的可见性修复保留）
+    LaunchedEffect(section) {
+        showFab = true
+        showScriptMenu = false
     }
 
     // 【v1.4.0 修复①】卸载运行时模块后「加模块」悬浮按钮消失、必须重进页面才恢复。
@@ -140,7 +192,7 @@ fun PluginScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGlo
     //
     // 修复：订阅运行时模块数量（安装/卸载/重扫都会改变它）与分区切换，数量一变就恢复
     // 悬浮按钮显示。只影响「按钮可见性」，不触碰滚动时的自动隐藏逻辑。
-    LaunchedEffect(section, RuntimeModuleService.statuses.size) {
+    LaunchedEffect(section, scriptRefresh) {
         showFab = true
     }
 
@@ -197,22 +249,17 @@ fun PluginScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGlo
                     scrollBehavior = scrollBehavior,
                     action = {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            // 模块开发入口：模块图标 + 右下角扳手（制作模块 / AI 做模块）
+                            // 模块开发入口
+                            // 【v2.0.0 · 按需求重做图标】原来是一个「拼图(Extension) + 右下角小扳手(Build)」
+                            // 的复合图标，缩到 24dp 里两个图形互相压扁、识别度很低。
+                            // 现在直接用一个单独的扳手（朝左上的 Icons.Filled.Build），
+                            // 与「模块开发 / 制作模块」的语义也更贴。
                             IconButton(onClick = { navigator.navigate(ModuleDevScreenDestination) }) {
-                                Box {
-                                    Icon(
-                                        Icons.Filled.Extension,
-                                        contentDescription = "模块开发",
-                                    )
-                                    Icon(
-                                        Icons.Filled.Build,
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .align(Alignment.BottomEnd)
-                                            .size(12.dp),
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                }
+                                Icon(
+                                    Icons.Filled.Build,
+                                    contentDescription = "模块开发",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
                             }
                             // 【1.4.0】AI 设置入口：所有 AI 配置集中到 AiHubScreen，
                             // 模块页顶部直接可达，不必再进系统设置翻找。
@@ -233,23 +280,15 @@ fun PluginScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGlo
                         }
                     }
                 )
-                // 分区切换：shell 模块 / 运行时模块
-                SingleChoiceSegmentedButtonRow(
+                // 分区切换：图标胶囊（按设计稿：圆角胶囊内两枚图标，选中项为实心块 + 反色图标）
+                // 左 = shell 模块（原有插件体系），右 = 脚本模块（.sh 直接运行）
+                SectionIconSwitch(
+                    selected = section,
+                    onSelect = { section = it },
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    sections.forEachIndexed { index, label ->
-                        SegmentedButton(
-                            selected = section == index,
-                            onClick = { section = index },
-                            shape = SegmentedButtonDefaults.itemShape(index, sections.size),
-                            icon = {},
-                        ) {
-                            Text(label)
-                        }
-                    }
-                }
+                )
             }
         },
         floatingActionButton = {
@@ -258,52 +297,92 @@ fun PluginScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGlo
                 enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
                 exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
             ) {
-                // 用 rememberUpdatedState 固定「当前分区」的最新值：
-                // rememberLauncherForActivityResult 的回调闭包可能捕获注册时的旧 section，
-                // 导致在运行时模块分区安装却落到 plugins/。这里显式读取最新值。
-                val currentSection by rememberUpdatedState(section)
                 val selectZipLauncher = rememberLauncherForActivityResult(
                     contract = ActivityResultContracts.StartActivityForResult()
                 ) { result ->
                     if (result.resultCode != RESULT_OK) {
                         return@rememberLauncherForActivityResult
                     }
-                    val runtimeTarget = currentSection == 1
                     val data = result.data ?: return@rememberLauncherForActivityResult
                     val clipData = data.clipData
                     val installers = mutableListOf<PluginInstaller>()
                     if (clipData != null) {
                         for (i in 0 until clipData.itemCount) {
                             clipData.getItemAt(i)?.uri?.let {
-                                installers.add(
-                                    PluginInstaller(it, runtimeModule = runtimeTarget)
-                                )
+                                installers.add(PluginInstaller(it))
                             }
                         }
                     } else {
                         data.data?.let {
-                            installers.add(
-                                PluginInstaller(it, runtimeModule = runtimeTarget)
-                            )
+                            installers.add(PluginInstaller(it))
                         }
                     }
 
                     if (installers.isEmpty()) return@rememberLauncherForActivityResult
 
-                    // 冗余传递安装目标（不依赖 Parcel 往返）
-                    pluginViewModel.updateInstallRuntimeTarget(runtimeTarget)
                     pluginViewModel.updateZipUris(installers)
                     navigator.navigate(FlashScreenDestination(FlashIt.FlashPlugins(installers)))
                     pluginViewModel.clearZipUris()
                     pluginViewModel.markNeedRefresh()
                 }
-
                 val loadingDialog = rememberLoadingDialog()
                 val scope = rememberCoroutineScope()
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
+                    if (section == 1) {
+                        // ── 脚本模块分区：右下角按钮展开成两项 ──
+                        // 上面 = 写指令，下面 = 导入模块
+                        AnimatedVisibility(
+                            visible = showScriptMenu,
+                            enter = fadeIn() + slideInVertically(initialOffsetY = { it }),
+                            exit = fadeOut() + slideOutVertically(targetOffsetY = { it }),
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                SmallFloatingActionButton(
+                                    onClick = {
+                                        showCommandDialog = true
+                                        showScriptMenu = false
+                                    }
+                                ) {
+                                    Icon(Icons.Filled.Edit, "写指令")
+                                }
+                                Spacer(modifier = Modifier.padding(3.dp))
+                                Text(
+                                    text = "写指令",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.padding(6.dp))
+                                SmallFloatingActionButton(
+                                    onClick = {
+                                        showPermissionDialog = true
+                                        showScriptMenu = false
+                                    }
+                                ) {
+                                    Icon(Icons.Filled.Add, "导入模块")
+                                }
+                                Spacer(modifier = Modifier.padding(3.dp))
+                                Text(
+                                    text = "导入模块",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Spacer(modifier = Modifier.padding(6.dp))
+                            }
+                        }
+
+                        FloatingActionButton(
+                            modifier = Modifier.padding(bottom = LocalBottomBarInset.current),
+                            onClick = { showScriptMenu = !showScriptMenu }
+                        ) {
+                            Icon(
+                                if (showScriptMenu) Icons.Filled.Close else Icons.Filled.Add,
+                                contentDescription = null
+                            )
+                        }
+                    } else {
 
                     AnimatedVisibility(
                         visible = pluginViewModel.isNeedReignite,
@@ -357,6 +436,7 @@ fun PluginScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGlo
                     ) {
                         Icon(Icons.Filled.Add, null)
                     }
+                    }
                 }
             }
         },
@@ -369,9 +449,6 @@ fun PluginScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGlo
                 viewModel = pluginViewModel,
                 modifier = Modifier.padding(paddingValues),
                 onInstallModule = {
-                    // shell 分区内的「下载后自动安装」入口：显式把安装目标设为 shell，
-                    // 避免残留的 installRuntimeTarget 把模块误装进 runtime_plugins/。
-                    pluginViewModel.updateInstallRuntimeTarget(false)
                     navigator.navigate(
                         FlashScreenDestination(
                             FlashIt.FlashPlugins(
@@ -400,7 +477,147 @@ fun PluginScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGlo
                 listState = listState
             )
         } else {
-            RuntimeModulePanel(modifier = Modifier.padding(paddingValues))
+            // ── 脚本模块分区 ──
+            // 一个 .sh 就是一个模块：列表 + 运行 + 日志 + 身份切换，全部在 ScriptSection 内。
+            ScriptSection(
+                modifier = Modifier.padding(paddingValues),
+                refreshKey = scriptRefresh,
+                listState = listState,
+                autoRunOnceId = scriptAutoRunId,
+                onAutoRunOnceDone = { scriptAutoRunId = null },
+                // 需求 5：点「运行」进入全屏运行页（与 shell 模块的运行界面同口径）。
+                onOpenRunScreen = { moduleId ->
+                    navigator.navigate(ScriptRunScreenDestination(moduleId))
+                },
+            )
+        }
+    }
+
+    // ── 脚本模块弹窗 ────────────────────────────────────────────────
+    // 写指令：填一段 shell 指令 + 选运行身份，保存后成为一个脚本模块
+    if (showCommandDialog) {
+        ScriptCommandDialog(
+            onDismiss = { showCommandDialog = false },
+            onSave = { name, content, permission, autoRun ->
+                showCommandDialog = false
+                val module = ScriptStore.saveCommand(context, name, content, permission)
+                if (module != null) {
+                    if (autoRun) ScriptStore.setAutoRun(context, module, true)
+                    scriptRefresh++
+                    Toast.makeText(
+                        context,
+                        "已保存：${module.name}（作者 ${module.author ?: "未知"}）",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    Toast.makeText(context, "保存失败：指令为空", Toast.LENGTH_LONG).show()
+                }
+            }
+        )
+    }
+
+    // 导入模块：先选运行权限，确认后再打开文件选择器挑 .sh
+    if (showPermissionDialog) {
+        ScriptPermissionDialog(
+            onDismiss = { showPermissionDialog = false },
+            onConfirm = { permission, autoRun ->
+                showPermissionDialog = false
+                pendingPermission = permission
+                pendingAutoRun = autoRun
+                scriptImportLauncher.launch(arrayOf("*/*"))
+            }
+        )
+    }
+}
+
+/**
+ * 分区切换：底边栏同款胶囊条（对齐「设置 → 主题设置 → 美化底边栏」的底边栏样式）。
+ *
+ * 与底边栏一致的只有形状与交互：整条 `RoundedCornerShape(28.dp)`、内层胶囊两端半圆、
+ * 选中胶囊用弹簧在两项之间滑动。
+ * 刻意**不加**液态玻璃：不挂模糊/折射/高光，只用纯色容器，避免与页面背景耦合。
+ *
+ * 两项文字为「shell模块」「脚本模块」，左侧小圆点（两点）替代原来的图案图标：
+ * 选中项圆点为主题色，未选中项圆点为低透明度灰。
+ *
+ * 左 = shell 模块（原有插件体系），右 = 脚本模块（.sh 直接运行）。
+ */
+@Composable
+private fun SectionIconSwitch(
+    selected: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val labels = listOf("shell模块", "脚本模块")
+    val barShape = RoundedCornerShape(28.dp)
+    val pillShape = RoundedCornerShape(percent = 50)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow, barShape)
+            .padding(4.dp)
+    ) {
+        val tabWidth = maxWidth / labels.size
+        val pillWidth = tabWidth * 0.74f
+        val pillX by animateDpAsState(
+            targetValue = tabWidth * selected + (tabWidth - pillWidth) / 2,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "sectionPill"
+        )
+
+        // 选中胶囊：纯色滑块，没有模糊与高光
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .offset(x = pillX)
+                .width(pillWidth)
+                .height(40.dp)
+                .background(MaterialTheme.colorScheme.surfaceContainerHighest, pillShape)
+        )
+
+        Row(
+            modifier = Modifier.fillMaxSize(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            labels.forEachIndexed { index, label ->
+                val active = index == selected
+                Row(
+                    modifier = Modifier
+                        .width(tabWidth)
+                        .fillMaxHeight()
+                        .clip(pillShape)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { onSelect(index) },
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .background(
+                                if (active) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f),
+                                CircleShape
+                            )
+                    )
+                    Text(
+                        text = label,
+                        modifier = Modifier.padding(start = 8.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
         }
     }
 }

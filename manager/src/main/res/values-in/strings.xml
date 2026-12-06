@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">AxManagerD</string>
+    <string name="app_name">Axter</string>
     <string name="home_running">Berjalan</string>
     <string name="notification_warn_miui">Pengguna MIUI mungkin perlu mengubah gaya notifikasi menjadi \"Android\" dari \"Notifikasi\" - \"Naungan notifikasi\" di pengaturan sistem.</string>
     <string name="notification_warn_miui_2">Jika tidak, Anda mungkin tidak dapat memasukkan kode penyandingan dari notifikasi.</string>
@@ -39,7 +39,7 @@
     <string name="plugin_update_json_empty">Kosong</string>
     <string name="ignite">Ignite</string>
     <string name="what_is_ignite">Apa Itu Ignite?</string>
-    <string name="what_is_ignite_msg"><![CDATA[Ignite adalah metode pengganti reboot di AxManagerD, Anda dapat melakukan ignite di Beranda > Reignite]]></string>
+    <string name="what_is_ignite_msg"><![CDATA[Ignite adalah metode pengganti reboot di Axter, Anda dapat melakukan ignite di Beranda > Reignite]]></string>
     <string name="understand">Saya Mengerti</string>
     <string name="re_ignite_now">Re-ignite sekarang</string>
     <string name="install">Instal</string>
@@ -73,14 +73,14 @@
     <string name="connect_tcp_debugging">Hubungkan ke TCP</string>
     <string name="stop_tcp_debugging">Hentikan TCP</string>
     <string name="enable_wireless_debugging">Aktifkan Wireless Debugging</string>
-    <string name="enable_wireless_debugging_msg">Silakan aktifkan \"Wireless debugging\" di \"Opsi pengembang\". \"Wireless debugging\" otomatis dinonaktifkan saat jaringan berubah.\n\nCatatan, jangan menonaktifkan \"Opsi pengembang\" atau \"USB debugging\", jika tidak AxManagerD akan terhenti.</string>
+    <string name="enable_wireless_debugging_msg">Silakan aktifkan \"Wireless debugging\" di \"Opsi pengembang\". \"Wireless debugging\" otomatis dinonaktifkan saat jaringan berubah.\n\nCatatan, jangan menonaktifkan \"Opsi pengembang\" atau \"USB debugging\", jika tidak Axter akan terhenti.</string>
     <string name="open_developer_opt">Pengembang</string>
     <string name="step_by_step">Langkah demi Langkah</string>
     <string name="instruction">Instruksi</string>
     <string name="enable_notification">Aktifkan Notifikasi</string>
     <string name="start_pairing">Mulai Penyandingan</string>
     <string name="activate_by_root">Mulai (untuk perangkat root)</string>
-    <string name="activate_by_root_msg"><![CDATA[Selain itu, AxManagerD dapat dimulai secara otomatis saat booting. Jika tidak, silakan periksa apakah sistem atau alat pihak ketiga membatasi AxManagerD.<br>Anda dapat merujuk ke %s.]]></string>
+    <string name="activate_by_root_msg"><![CDATA[Selain itu, Axter dapat dimulai secara otomatis saat booting. Jika tidak, silakan periksa apakah sistem atau alat pihak ketiga membatasi Axter.<br>Anda dapat merujuk ke %s.]]></string>
     <string name="adb_tcp_not_ready">ADB TCP belum siap pada port %d</string>
     <string name="adb_tcp_stopped">ADB TCP Berhasil Dihentikan</string>
     <string name="failed_to_stop_adb_tcp">Gagal menghentikan ADB TCP</string>
@@ -113,7 +113,7 @@
     <string name="install_backup">Instal backup</string>
     <string name="install_backup_desc">Instal ke direktori backup terpisah dan snapshot status awal sehingga perubahan dapat dikembalikan saat uninstall.</string>
     <string name="export_running_log">Ekspor log berjalan</string>
-    <string name="export_running_log_desc">Salin semua log AxManagerD di bawah axeron/logs/ ke folder Download.</string>
+    <string name="export_running_log_desc">Salin semua log Axter di bawah axeron/logs/ ke folder Download.</string>
     <string name="export_running_log_empty">Tidak ada log yang dapat diekspor</string>
     <string name="failed_to_save_log">Gagal menyimpan log: %s</string>
     <string name="ask_install_plugin">Instal Plugin?</string>
@@ -129,9 +129,9 @@
     <string name="idle">Siaga</string>
     <string name="support_me">Dukung Saya</string>
     <string name="not_available_yet">Belum tersedia</string>
-    <string name="support_me_msg">AxManagerD sepenuhnya gratis dan open-source. Jika menurut Anda ini berguna, silakan ikuti proyek ini dan pertimbangkan untuk memberikan bintang di GitHub.</string>
-    <string name="learn_more">Pelajari AxManagerD</string>
-    <string name="learn_more_msg">Pelajari cara menggunakan AxManagerD dan cara membuat plugin</string>
+    <string name="support_me_msg">Axter sepenuhnya gratis dan open-source. Jika menurut Anda ini berguna, silakan ikuti proyek ini dan pertimbangkan untuk memberikan bintang di GitHub.</string>
+    <string name="learn_more">Pelajari Axter</string>
+    <string name="learn_more_msg">Pelajari cara menggunakan Axter dan cara membuat plugin</string>
     <string name="updating">Memperbarui…</string>
     <string name="server_updating_version" formatted="false"><![CDATA[Memperbarui: %d > %d]]></string>
     <string name="version_pid" formatted="false">Versi: %d | Pid: %d</string>
@@ -140,7 +140,7 @@
     <string name="home_need_fix">Perlu langkah tambahan</string>
     <string name="home_need_fix_msg">Klik untuk melihat cara memperbaikinya</string>
     <string name="home_not_running">Perlu Aktivasi</string>
-    <string name="home_not_running_msg">Klik untuk mengaktivasi AxManagerD</string>
+    <string name="home_not_running_msg">Klik untuk mengaktivasi Axter</string>
     <string name="home_update">Perlu Re-Aktivasi</string>
     <string name="new_version_available">Versi baru %s tersedia, klik untuk memperbarui.</string>
     <string name="android_version">Versi Android</string>
@@ -153,9 +153,9 @@
     <string name="search_label_apps">Cari Aplikasi</string>
     <string name="quick_shell">QuickShell</string>
     <string name="quick_terminal_title">Terminal Cepat</string>
-    <string name="activate_service_not_ready">Layanan Axeron belum siap (tidak dialihkan). Coba lagi, atau periksa tag log AxManagerBinder.</string>
+    <string name="activate_service_not_ready">Layanan Axeron belum siap (tidak dialihkan). Coba lagi, atau periksa tag log AxterBinder.</string>
     <string name="quick_shell_short">QShell</string>
-    <string name="quick_shell_not_supported">Silakan aktivasi AxManagerD terlebih dahulu</string>
+    <string name="quick_shell_not_supported">Silakan aktivasi Axter terlebih dahulu</string>
     <string name="save">Simpan</string>
     <string name="exec">Jalankan</string>
     <string name="send">Kirim</string>
@@ -175,26 +175,29 @@
     <string name="axeron_permission">Cegat AX-Permission</string>
     <string name="axeron_permission_desc">Cegat manajer izin yang dibangun di atas Shizuku-API menggunakan Ax-Environment</string>
     <string name="tcp_mode">Mode TCP</string>
-    <string name="tcp_mode_desc">Memungkinkan AxManagerD untuk memulai ulang tanpa Wi-Fi (AxManagerD harus pernah dimulai sekali sejak booting)</string>
+    <string name="tcp_mode_desc">Memungkinkan Axter untuk memulai ulang tanpa Wi-Fi (Axter harus pernah dimulai sekali sejak booting)</string>
     <string name="invalid_port">Port harus antara 1024 dan 65535</string>
     <string name="reactive_to_apply">Re-Aktivasi untuk menerapkan perubahan</string>
     <string name="active_on_boot">Aktifkan saat Booting</string>
+    <string name="boot_start_root_switch">Mulai Otomatis dengan Root</string>
+    <string name="boot_start_root_desc">Jalankan server Axeron sebagai root setelah boot, sekaligus mengaktifkan modul yang terpasang.</string>
+    <string name="boot_start_root_no_root">Root belum terdeteksi. Beri izin root ke Axter terlebih dahulu.</string>
     <string name="failed_to_start">Gagal memulai</string>
     <string name="activate_success">Aktivasi Berhasil</string>
     <string name="please_wait">Harap tunggu…</string>
     <string name="view_command_message">`%s`\n\nAda beberapa pertimbangan lain, harap konfirmasi bahwa Anda telah membaca bantuan terlebih dahulu.</string>
     <string name="activate_by_computer">Mulai dengan menghubungkan ke komputer</string>
-    <string name="activate_by_computer_desc">Untuk perangkat tanpa root, Anda perlu menggunakan adb untuk memulai AxManagerD (memerlukan koneksi komputer). Proses ini perlu diulangi setiap kali perangkat dimulai ulang.</string>
+    <string name="activate_by_computer_desc">Untuk perangkat tanpa root, Anda perlu menggunakan adb untuk memulai Axter (memerlukan koneksi komputer). Proses ini perlu diulangi setiap kali perangkat dimulai ulang.</string>
     <string name="activate_by_wireless">Mulai melalui Wireless Debugging</string>
-    <string name="activate_by_wireless_desc">Pada Android 11 atau lebih baru, Anda dapat mengaktifkan Wireless debugging dan memulai AxManagerD langsung dari perangkat Anda, tanpa terhubung ke komputer.\n\nSilakan lihat panduan langkah demi langkah terlebih dahulu.</string>
+    <string name="activate_by_wireless_desc">Pada Android 11 atau lebih baru, Anda dapat mengaktifkan Wireless debugging dan memulai Axter langsung dari perangkat Anda, tanpa terhubung ke komputer.\n\nSilakan lihat panduan langkah demi langkah terlebih dahulu.</string>
     <string name="view_command">Lihat Perintah</string>
     <string name="share_command">Bagikan Perintah</string>
-    <string name="active_on_boot_desc">Otomatis aktivasi AxManagerD saat booting (Root / ADB pada Android 11+ (Eksperimental))</string>
+    <string name="active_on_boot_desc">Otomatis aktivasi Axter saat booting (Root / ADB pada Android 11+ (Eksperimental))</string>
     <string name="ignite_when_relog">Relog untuk Ignite</string>
-    <string name="ignite_when_relog_desc">Saat Anda masuk kembali, AxManagerD akan Re-Ignite</string>
-    <string name="reset_path">Reset AxManagerD</string>
+    <string name="ignite_when_relog_desc">Saat Anda masuk kembali, Axter akan Re-Ignite</string>
+    <string name="reset_path">Reset Axter</string>
     <string name="reset_path_desc">Tindakan ini akan menonaktifkan dan menghapus semua plugin Anda</string>
-    <string name="ask_reset_path">Reset AxManagerD Sekarang?</string>
+    <string name="ask_reset_path">Reset Axter Sekarang?</string>
     <string name="ask_reset_path_desc">Tindakan ini akan menonaktifkan dan menghapus semua plugin Anda\n\ndi %s</string>
     <string name="reset">Reset</string>
     <string name="settings_editor">Editor Pengaturan</string>
@@ -227,10 +230,10 @@
     <string name="other_permission_config">Konfigurasi Izin Lain</string>
     <!-- Keep Alive -->
     <string name="keep_alive">Keep-Alive Latar Belakang</string>
-    <string name="keep_alive_desc">Jaga AxManagerD tetap berjalan di latar belakang agar tidak dimatikan (perlu Device Owner)</string>
-    <string name="keep_alive_title">AxManagerD sedang berjalan</string>
+    <string name="keep_alive_desc">Jaga Axter tetap berjalan di latar belakang agar tidak dimatikan (perlu Device Owner)</string>
+    <string name="keep_alive_title">Axter sedang berjalan</string>
     <string name="keep_alive_channel">Keep-Alive</string>
-    <string name="keep_alive_channel_desc">Menjaga AxManagerD tetap hidup di latar belakang</string>
+    <string name="keep_alive_channel_desc">Menjaga Axter tetap hidup di latar belakang</string>
     <!-- 【v1.3.1】Teks tombol "Hentikan" pada notifikasi keep-alive yang dibentangkan. -->
     <string name="keep_alive_action_stop">Hentikan</string>
     <!-- 【v1.3.1】Dulu "pengerasan keep-alive Device Owner", kini diganti nama dan fungsinya:
@@ -275,7 +278,7 @@
     <string name="shizuku_activate_profile_owner">Aktifkan Profile Owner (pengguna tunggal)</string>
     <!-- Aktifkan layanan dengan Shizuku (ide sama seperti up.sh milik Scene) -->
     <string name="shizuku_launch_title">Aktifkan via Shizuku</string>
-    <string name="shizuku_launch_desc">Setelah Shizuku diberikan, jalankan layanan AxManagerD langsung dengan identitas Shizuku (shell) — tanpa komputer, tanpa reboot.</string>
+    <string name="shizuku_launch_desc">Setelah Shizuku diberikan, jalankan layanan Axter langsung dengan identitas Shizuku (shell) — tanpa komputer, tanpa reboot.</string>
     <string name="shizuku_launch_action">Aktifkan dengan Shizuku</string>
     <string name="shizuku_launch_copy">Salin perintah</string>
     <string name="shizuku_launch_ready">Shizuku diberikan — satu ketuk untuk aktif</string>
@@ -302,4 +305,16 @@
     <string name="owner_transfer_refresh">Segarkan daftar</string>
     <string name="owner_transfer_unsupported">Aplikasi ini tidak menyatakan dukungan untuk menerima kepemilikan; transfer kemungkinan gagal.</string>
     <string name="temp_do_prereq">Prasyarat: tidak ada akun di perangkat, dan hanya satu pengguna. Jika tidak terpenuhi, sistem akan melaporkan kesalahan yang jelas.</string>
+    <!-- Beranda: statistik kartu status / pemilih identitas / gerbang DO / mulai ulang (v1.5.0) -->
+    <string name="home_privilege_count">Hak akses</string>
+    <string name="home_auth_method">Metode Otorisasi</string>
+    <string name="home_module_count">Modul</string>
+    <string name="do_gate_on">Aktif</string>
+    <string name="do_gate_off">Nonaktif</string>
+    <string name="root_mode_temporary">Sementara</string>
+    <string name="home_reboot">Mulai ulang</string>
+    <string name="home_rebooting">Sedang memulai ulang…</string>
+    <string name="reboot_confirm_title">Mulai ulang perangkat?</string>
+    <string name="reboot_confirm_body">Perangkat akan segera dimulai ulang. Pekerjaan yang belum disimpan akan hilang.</string>
+    <string name="root_shell_start_failed">Gagal menjalankan layanan sebagai root</string>
 </resources>

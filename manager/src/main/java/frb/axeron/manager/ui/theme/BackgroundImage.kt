@@ -131,8 +131,10 @@ object BackgroundImageSettings {
             enabled = enabled,
             path = if (enabled) getPath(context) else null,
             // 暗色主题：压黑一点，让浅色文字仍清楚；亮色主题：提亮一点，让深色文字仍清楚。
-            scrim = if (dark) Color(0xFF000000).copy(alpha = 0.35f)
-            else Color(0xFFFFFFFF).copy(alpha = 0.30f),
+            // 【卡片毛玻璃】与 Theme.kt 的 backgroundParams 保持同一组数值，
+            // 避免两条通路给出不同的通透度（本函数当前未被界面直接调用，仅作一致性维护）。
+            scrim = if (dark) Color(0xFF000000).copy(alpha = 0.20f)
+            else Color(0xFFFFFFFF).copy(alpha = 0.10f),
         )
     }
 }
@@ -161,9 +163,11 @@ fun glassBackgroundColorScheme(base: ColorScheme, dark: Boolean): ColorScheme = 
 )
 
 /**
- * 卡片填充色：暗色主题用白（提亮）、亮色主题用白但更高不透明度（避免被照片冲淡）。
- * 之所以亮色也用白：底图之上叠的是白玻璃，文字是深色，对比度反而更稳。
+ * 卡片填充色：暗色主题用白（提亮）、亮色主题也用白但略高一点不透明度。
+ *
+ * 【卡片毛玻璃】亮色分支原来额外 +0.14，配合旧的 scrim(0.30) 后背景图基本看不清；
+ * 现在只 +0.05，让卡片是一层「薄白纱」而不是「白板」。
  */
 private fun glassFill(dark: Boolean, alpha: Float): Color =
     if (dark) Color.White.copy(alpha = alpha)
-    else Color.White.copy(alpha = alpha + 0.14f)
+    else Color.White.copy(alpha = alpha + 0.05f)

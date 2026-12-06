@@ -36,6 +36,15 @@ class AppsViewModel(application: Application) : AndroidViewModel(application) {
         val label: String,
         val packageInfo: PackageInfo,
         val isAdded: Boolean,
+        /**
+         * 该包是「隐藏 / 已卸载但保留数据」状态（`getPackageInfo` 不带 flag 读不到，
+         * 只有带 `MATCH_UNINSTALLED_PACKAGES` 才列得出来）。列表里显示「已隐藏」徽标。
+         *
+         * 默认 false：其它调用点（如网页端列表）不关心这两个状态，不传即可，行为不变。
+         */
+        val hidden: Boolean = false,
+        /** 该包处于「挂起」状态（`ApplicationInfo.FLAG_SUSPENDED`）。显示「已停用」徽标。 */
+        val suspended: Boolean = false,
     ) : Parcelable {
         class Handler : AxWebLoader.PathHandler {
             override fun handle(
@@ -59,7 +68,9 @@ class AppsViewModel(application: Application) : AndroidViewModel(application) {
         val packageName: String
             get() = packageInfo.packageName
         val uid: Int
-            get() = packageInfo.applicationInfo!!.uid
+            // 【容错】用 MATCH_UNINSTALLED_PACKAGES 枚举时，极少数「只剩壳」的包
+            // applicationInfo 可能为 null；旧实现 `!!` 会抛 NPE 让整页刷新崩掉。
+            get() = packageInfo.applicationInfo?.uid ?: -1
     }
 
     val file = File(

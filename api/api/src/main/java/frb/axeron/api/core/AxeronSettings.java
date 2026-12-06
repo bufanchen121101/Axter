@@ -38,6 +38,19 @@ public class AxeronSettings {
     public static final String BOOT_START_SERVICE = "boot_start_service";
     /** v1.6.2：设备所有者自启动使用的固定 ADB 端口（开启开关时生成并持久化）。 */
     public static final String BOOT_START_PORT = "boot_start_port";
+
+    /**
+     * 【Root 开机自启动】开机后以 root 身份拉起 Axeron server，并把已装模块一并拉起。
+     *
+     * 与 ksu / Magisk / APatch 的对应关系：这三家的模块脚本都由**它们自己的**守护进程
+     * 在开机阶段（post-fs-data / service / boot-completed）执行，不依赖任何 App 存活；
+     * Axter 没有内核态常驻进程，只能靠开机广播拿到 root 后再拉 server + 触发 Igniter，
+     * 因此必须单独给一个开关，且只有真的拿到 root 时才有意义（界面上无 root 时置灰）。
+     *
+     * 默认 false：不给用户静默开 root 自启动。
+     */
+    public static final String BOOT_START_ROOT = "boot_start_root";
+
     public static final String ENABLE_MODULE_KEEP_ALIVE = "enable_module_keep_alive";
 
     /**
@@ -55,6 +68,21 @@ public class AxeronSettings {
 
     /** 禁止卸载本应用（DO 持久策略，需总开关已开）。 */
     public static final String ENABLE_DO_UNINSTALL_BLOCK = "enable_do_uninstall_block";
+
+    /**
+     * 【主页 DO 闸门】是否允许**模块**（脚本经 `content call --method execDpm`，
+     * 即 assets/scripts/axeron-dpm）调用设备所有者能力。
+     *
+     * 只拦截模块那条通道：软件自身的授权 / 挂起 / 隐藏等操作走
+     * [frb.axeron.manager.owner.DeviceOwnerPrivilege.execute] 直调，不受本开关影响。
+     * 默认 false（关闭）：模块默认不能借 Axter 的设备所有者身份动系统。
+     */
+    public static final String MODULE_DO_ENABLED = "module_do_enabled";
+
+    /**
+     * 【主页身份选择】用户选择的特权身份，见 {@link Identity}。
+     */
+    public static final String PRIVILEGE_IDENTITY = "privilege_identity";
 
     private static SharedPreferences sPreferences;
 
@@ -202,6 +230,15 @@ public class AxeronSettings {
         getPreferences().edit().putBoolean(BOOT_START_SERVICE, enable).apply();
     }
 
+    // BOOT START ROOT (root 开机自启动：开机后以 root 拉起 server 并拉起模块)
+    public static boolean getBootStartRoot() {
+        return getPreferences().getBoolean(BOOT_START_ROOT, false);
+    }
+
+    public static void setBootStartRoot(boolean enable) {
+        getPreferences().edit().putBoolean(BOOT_START_ROOT, enable).apply();
+    }
+
     // BOOT START PORT (fixed ADB TCP port for device-owner auto start)
     public static int getBootStartPort() {
         return getPreferences().getInt(BOOT_START_PORT, -1);
@@ -279,6 +316,50 @@ public class AxeronSettings {
             return Locale.getDefault();
         }
         return Locale.forLanguageTag(tag);
+    }
+
+    // MODULE DEVICE-OWNER GATE (home switch; modules only)
+
+    /**
+     * 模块是否可以通过 `axeron-dpm` 使用设备所有者能力。默认关闭。
+     *
+     * 注意：读这个值的是 [frb.axeron.manager.AxManagerProvider.callExecDpm]（模块通道），
+     * 软件内部的 DPM 调用不走这里。
+     */
+    public static boolean getModuleDoEnabled() {
+        return getPreferences().getBoolean(MODULE_DO_ENABLED, false);
+    }
+
+    public static void setModuleDoEnabled(boolean enable) {
+        getPreferences().edit().putBoolean(MODULE_DO_ENABLED, enable).apply();
+    }
+
+    // PRIVILEGE IDENTITY (home identity selector)
+
+    @Identity
+    public static int getPrivilegeIdentity() {
+        return getPreferences().getInt(PRIVILEGE_IDENTITY, Identity.ADB);
+    }
+
+    public static void setPrivilegeIdentity(@Identity int identity) {
+        getPreferences().edit().putInt(PRIVILEGE_IDENTITY, identity).apply();
+    }
+
+    /**
+     * 身份选择项。
+     *
+     * <ul>
+     *   <li>{@link #ADB} —— 走 ADB / Shizuku 得到的 shell(uid 2000)，即原版行为；</li>
+     *   <li>{@link #ROOT} —— 每条命令用 `su -c` 以 root(uid 0) 直接执行；</li>
+     *   <li>{@link #ROOT_SHELL} —— 由 root 拉起 Axeron server，命令走 server 的 root 身份。</li>
+     * </ul>
+     */
+    @IntDef({Identity.ADB, Identity.ROOT, Identity.ROOT_SHELL})
+    @Retention(SOURCE)
+    public @interface Identity {
+        int ADB = 0;
+        int ROOT = 1;
+        int ROOT_SHELL = 2;
     }
 
     @IntDef({

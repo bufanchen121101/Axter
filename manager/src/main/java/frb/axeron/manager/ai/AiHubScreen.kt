@@ -34,7 +34,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -93,7 +92,7 @@ fun AiHubScreen(navigator: DestinationsNavigator) {
         ) {
             item { AiOverviewCard() }
 
-            // 【1.4.1】唯一总开关：是否使用用户自己填的 API 密钥（全局生效）
+            // 【1.5.0】密钥状态卡（不再是开关）：官方免费云端 AI 已移除，只展示用户自己的配置状态
             item { KeySourceCard(onOpenCustom = { navigator.navigate(CloudModelScreenDestination) }) }
 
             item {
@@ -166,21 +165,10 @@ fun AiHubScreen(navigator: DestinationsNavigator) {
 @Composable
 private fun AiOverviewCard() {
     val scheme = MaterialTheme.colorScheme
-    // 三级口径：自定义密钥（全局） > 官方默认 AI（分界面） > 内置直连
-    val customGlobal = AIConfigStore.useCustomKey && AIConfigStore.hasCustomCloudConfig
-    val official = !customGlobal && AIConfigStore.useOfficialAi && AIConfigStore.officialAxkeyAvailable
-    val llm = if (customGlobal) {
-        AIConfigStore.cloudModelName?.takeIf { it.isNotBlank() } ?: AIConfigStore.BUILTIN_AI_MODEL
-    } else {
-        AIConfigStore.modelDisplayName(AIConfigStore.generalModel)
-    }
-    val devModel = if (customGlobal) {
-        "全局同自定义模型"
-    } else if (official) {
-        AIConfigStore.officialModelDisplayName()
-    } else {
-        "官方未启用，走内置 ${AIConfigStore.modelDisplayName(AIConfigStore.generalModel)}"
-    }
+    // 【1.5.0】只剩一条聊天路由：用户自己填的 API 密钥（官方免费云端 AI 已移除）。
+    val ready = AIConfigStore.hasCustomCloudConfig
+    val llm = AIConfigStore.cloudModelName?.takeIf { it.isNotBlank() }
+        ?: AIConfigStore.generalModel
 
     Box(
         modifier = Modifier
@@ -211,31 +199,34 @@ private fun AiOverviewCard() {
             }
             Spacer(Modifier.height(12.dp))
             Text(
-                text = when {
-                    customGlobal -> "全局 · 自定义 API"
-                    official -> "其他界面 · 官方默认 AI"
-                    else -> "对话 · 内置 ${AIConfigStore.BUILTIN_AI_PROVIDER}"
-                },
+                text = if (ready) "对话与通用功能 · 自定义 API" else "对话与通用功能 · 未配置",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onPrimaryContainer,
             )
             Spacer(Modifier.height(3.dp))
             Text(
-                text = llm,
+                text = if (!ready) {
+                    "请到「云端模型」填写网址与 Key"
+                } else if (llm.isBlank()) {
+                    "已填网址与 Key，模型名留空"
+                } else {
+                    llm
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onPrimaryContainer.copy(alpha = 0.75f),
             )
             Spacer(Modifier.height(12.dp))
             Text(
-                text = "制作模块 · 官方链路",
+                text = "制作模块识图 · 官方 nemotron",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = scheme.onPrimaryContainer,
             )
             Spacer(Modifier.height(3.dp))
             Text(
-                text = devModel,
+                text = AIConfigStore.OFFICIAL_VISION_MODEL +
+                    "（唯一保留的官方云端能力）",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onPrimaryContainer.copy(alpha = 0.75f),
             )
@@ -245,17 +236,16 @@ private fun AiOverviewCard() {
 }
 
 /**
- * 「使用自定义密钥」总开关（1.4.1）。
+ * 密钥来源状态卡。
  *
- * 这是唯一的总开关：打开且网址+Key 齐全 → 全局所有 AI 功能都用自定义模型；
- * 关闭 → 官方默认 AI（制作模块用本页选的模型，其他界面用对话页选的模型）；
- * 官方不可用 → 内置直连兜底。
+ * 【1.5.0】旧「使用自定义 API 密钥」总开关已移除：官方免费云端 AI 删除后，
+ * 密钥来源只有一种——用户自己填的 API。这里只做状态展示与未配置时的引导。
  */
 @Composable
 private fun KeySourceCard(onOpenCustom: () -> Unit) {
     val scheme = MaterialTheme.colorScheme
-    val on = AIConfigStore.useCustomKey
     val ready = AIConfigStore.hasCustomCloudConfig
+    val model = AIConfigStore.cloudModelName?.takeIf { it.isNotBlank() } ?: AIConfigStore.generalModel
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = scheme.surfaceContainerHigh,
@@ -279,33 +269,28 @@ private fun KeySourceCard(onOpenCustom: () -> Unit) {
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "使用自定义 API 密钥",
+                        text = "API 密钥由你自己提供",
                         style = MaterialTheme.typography.bodyLarge,
                         fontWeight = FontWeight.Medium,
                     )
                     Text(
-                        text = "开启后全局生效；关闭则用官方默认 AI",
+                        text = "官方免费云端 AI 已移除；所有 AI 功能都用这里填的密钥",
                         style = MaterialTheme.typography.bodySmall,
                         color = scheme.onSurfaceVariant,
                     )
                 }
-                Switch(
-                    checked = on,
-                    onCheckedChange = { AIConfigStore.setUseCustomKey(it) },
-                )
             }
             Spacer(Modifier.height(6.dp))
             Text(
                 text = when {
-                    on && ready -> "当前：全局使用自定义模型（" +
-                        (AIConfigStore.cloudModelName?.takeIf { it.isNotBlank() } ?: "未选模型") + "）"
-                    on && !ready -> "已开启，但还没填网址或 Key —— 会回退官方/内置链路"
-                    else -> "当前：使用官方默认 AI（制作模块与其他界面的模型可分别选择）"
+                    !ready -> "未配置：AI 功能不可用，请填写网址与 Key"
+                    model.isBlank() -> "已填网址与 Key，模型名留空（将用「云端模型」页所选模型）"
+                    else -> "当前：$model"
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (on && !ready) scheme.error else scheme.onSurfaceVariant,
+                color = if (ready) scheme.onSurfaceVariant else scheme.error,
             )
-            if (on && !ready) {
+            if (!ready) {
                 TextButton(onClick = onOpenCustom) { Text("去填写网址与 Key") }
             }
         }

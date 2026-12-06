@@ -1,18 +1,17 @@
-# AxManagerD
+# Axter
 
 > 🌐 官网 / Official Site: **https://axmd.cc.cd**
-> 📦 最新版下载：[Releases](https://github.com/bufanchen121101/AxManagerD/releases)
+> 📦 最新版下载：[Releases](https://github.com/bufanchen121101/Axter/releases)
 
-**AxManagerD 是一个免 Root 的模块化扩展框架。**
+**Axter 是一个免 Root 的模块化扩展框架。**
 
 它围绕 **Magisk 式的模块系统**打造：不 Root、不刷机、不解锁 Bootloader、不碰系统分区，就能给手机加载模块脚本 —— 注入系统属性、开机自启、执行自定义命令、定时与条件触发、注入 Hook，把「折腾」这件事从刷机 Magisk 变成装个 App。
 
 > 设备所有者（Device Owner）能力只是它的**附加项**：当设备能拿到相应身份时，可以额外获得应用隐藏、挂起、权限管控等系统级管理手段；拿不到也不影响模块系统完整可用。
 
-> ⚠️ **本仓库为「脱敏源码版」**：所有 AI 相关功能的服务地址一律替换为占位符 `Your link`，
-> 内置密钥、访问口令、签名文件等可被直接复用的凭据已整段删除。
-> AI 功能默认不可用；自行部署后把 `AIConfigStore` 里的 `Your link` 换成你自己的地址，
-> 并通过 `local.properties` / 环境变量注入你自己的密钥即可。
+> ℹ️ **本仓库为完整源码版**：AI 服务地址按实际保留，克隆后即可直接构建。
+> 签名文件（`*.keystore`）与个人构建凭据不纳入仓库，
+> 自行构建时请通过 `local.properties` / 环境变量配置你自己的签名。
 
 ---
 
@@ -43,7 +42,7 @@
 
 ## 二、附加：设备所有者能力
 
-当设备具备 **Device Owner / Profile Owner / DP** 等身份时，AxManagerD 会额外解锁一批系统级管理功能：
+当设备具备 **Device Owner / Profile Owner / DP** 等身份时，Axter 会额外解锁一批系统级管理功能：
 
 | 能力 | 说明 |
 |------|------|
@@ -74,7 +73,7 @@
 
 ## 使用方法
 
-1. **安装 AxManagerD**：从 [Releases](https://github.com/bufanchen121101/AxManagerD/releases) 下载最新 APK 安装。
+1. **安装 Axter**：从 [Releases](https://github.com/bufanchen121101/Axter/releases) 下载最新 APK 安装。
 2. **加载模块**：在应用内导入 / 安装模块包，或直接安装运行时模块，按模块说明配置 `runtime.json` 与触发器。
 3. **（可选）开启设备所有者能力**：安装 [Dhizuku](https://github.com/iamr0s/Dhizuku) 或 [Shizuku](https://github.com/RikkaApps/Shizuku)，按应用内引导完成激活与授权，即可使用应用管理相关功能。
 
@@ -84,7 +83,7 @@
 
 ## 核心原理
 
-- **模块**：模块脚本在 AxManagerD 提供的运行环境中执行，管理器负责安装、启动、守护与数据回收；运行时模块由前台服务常驻托管，进程退出后可自动拉起。
+- **模块**：模块脚本在 Axter 提供的运行环境中执行，管理器负责安装、启动、守护与数据回收；运行时模块由前台服务常驻托管，进程退出后可自动拉起。
 - **设备所有者**：通过系统原生的 DevicePolicyManager（DPM）执行操作，能力等同企业级设备管控，但由你自己掌控。
 - ✅ 不解锁 Bootloader、不刷机、不破坏保修
 - ✅ 不影响 OTA 系统更新
@@ -111,13 +110,12 @@
 
 ## License
 
-本项目 **源码公开但非完全开源**：原创代码适用 [PolyForm Noncommercial License 1.0.0](LICENSE)，
-仅允许个人学习、研究与非营利用途，**禁止任何商业使用**，且不可转授权。
+本项目是**完全开源**项目：原创代码适用 **[GNU General Public License v3.0](LICENSE)**（GPL-3.0）。
+你可以自由使用、研究、修改、分发（含商业使用），但**分发衍生作品时必须同样以 GPL-3.0 开源**，
+并提供对应的完整源代码。
 
-仓库内含的第三方组件保留各自许可证。当前版本已移除 LSPatch 集成，不再包含其源码或二进制；
-从 `v1.3.1` 及更早的 tag 取代码时，其中的 LSPatch 派生部分适用 **GPL-3.0**。
-完整的授权划分见 [LICENSING.md](LICENSING.md)。
-
-商业使用需单独取得书面授权。
+仓库内的第三方组件保留各自许可证；GPL-3.0 与 Apache-2.0 / MIT 等许可兼容。
+当前版本已移除 LSPatch 集成，不再包含其源码或二进制；从 `v1.3.1` 及更早的 tag 取代码时，
+其中的 LSPatch 派生部分同样适用 GPL-3.0。完整的授权划分见 [LICENSING.md](LICENSING.md)。
 
 > ⚠️ 本项目仅供学习与研究使用，请遵守当地法律法规。

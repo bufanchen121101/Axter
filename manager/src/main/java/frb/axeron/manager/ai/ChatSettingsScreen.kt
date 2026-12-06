@@ -148,7 +148,7 @@ fun ChatSettingsScreen(navigator: DestinationsNavigator) {
             ) {
                 Text("携带的历史消息条数", style = MaterialTheme.typography.bodyLarge)
                 Text(
-                    "0 = 自动（官方 6 条 / 自定义 20 条）。官方免费模型建议保持自动或调小。",
+                    "0 = 自动（默认保留最近 20 条）。按你的 API 上下文长度自行调整。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -202,7 +202,7 @@ fun ChatSettingsScreen(navigator: DestinationsNavigator) {
             ) {
                 Text("单次请求超时", style = MaterialTheme.typography.bodyLarge)
                 Text(
-                    "0 = 自动（制作模块 300 秒 / 其余 180 秒）。弱网可调大，避免「发送后一直没反应」。",
+                    "0 = 自动。弱网可调大，避免「发送后一直没反应」。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -252,7 +252,7 @@ fun ChatSettingsScreen(navigator: DestinationsNavigator) {
             SectionTitle("上下文与世界")
             BudgetRow(
                 title = "单条历史上限",
-                desc = "每条历史消息最多携带多少字符。0 = 自动（官方 2000 / 自定义不裁）。",
+                desc = "每条历史消息最多携带多少字符。0 = 不裁。",
                 value = historyItemChars,
                 options = listOf(0, 500, 1000, 2000, 4000, 8000),
                 onChange = {
@@ -262,7 +262,7 @@ fun ChatSettingsScreen(navigator: DestinationsNavigator) {
             )
             BudgetRow(
                 title = "单次输入上限",
-                desc = "一条消息最多发送多少字符。0 = 自动（官方 6000 / 自定义不裁）。",
+                desc = "一条消息最多发送多少字符。0 = 不裁。",
                 value = promptChars,
                 options = listOf(0, 2000, 6000, 16000, 32000, 64000),
                 onChange = {

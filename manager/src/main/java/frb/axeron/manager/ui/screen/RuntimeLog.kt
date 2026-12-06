@@ -1,26 +1,19 @@
 package frb.axeron.manager.ui.screen
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
 import android.os.Build
 import android.os.Environment
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Text
@@ -51,6 +44,7 @@ import frb.axeron.manager.AxeronApplication
 import frb.axeron.manager.R
 import frb.axeron.manager.owner.DeviceOwnerPrivilege
 import frb.axeron.manager.owner.DeviceOwnerState
+import frb.axeron.manager.ui.component.BottomInsetSnackbarHost
 import frb.axeron.manager.ui.util.LocalSnackbarHost
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,11 +57,9 @@ import java.util.Locale
 /**
  * 运行日志页面（软件内抓取日志入口）。
  *
- * ## 为什么需要它
- * 模块安装（exit code）、特权命令（DO/DP/shell 路由）、环境变量注入等故障，
- * 在设备上很难靠现象定位。本页把 [AxeronRuntimeLog] 记录的关键链路原样展示出来，
- * 并支持 **复制 / 导出到 Download / 一键环境快照 / 系统 logcat 快照**，
- * 使排查不再依赖 adb。
+ * ## 布局（v1.5.0 收敛）
+ * 页面只做一件事：**展示全部运行日志**。导出收进右上角的一个按钮，
+ * 不再在正文上方堆刷新 / 复制 / 清空 / 快照 / logcat 等按钮条。
  *
  * ## 实现约束
  * - 只读 [AxeronRuntimeLog] 与系统公开 API，不改动任何既有功能；
@@ -85,149 +77,58 @@ fun RuntimeLogScreen(navigator: DestinationsNavigator) {
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
 
     var content by remember { mutableStateOf("") }
-    var busy by remember { mutableStateOf(false) }
+    var exporting by remember { mutableStateOf(false) }
+
+    val failedText = stringResource(R.string.failed_to_save_log)
 
     fun refresh() {
         content = AxeronRuntimeLog.snapshot().takeLast(MAX_DISPLAY_CHARS)
     }
-
-    val copiedText = stringResource(R.string.runtime_log_copied)
-    val clearedText = stringResource(R.string.runtime_log_cleared)
-    val failedText = stringResource(R.string.runtime_log_failed)
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { AxeronRuntimeLog.init(context) }
         refresh()
     }
 
+    /** 右上角导出：把日志 + 环境快照写到 Download，完成后提示路径。 */
+    fun exportLog() {
+        if (exporting) return
+        exporting = true
+        scope.launch {
+            val path = withContext(Dispatchers.IO) { exportToDownload() }
+            exporting = false
+            refresh()
+            snackBarHost.showSnackbar(path?.let { "已导出到：$it" } ?: failedText)
+        }
+    }
+
     Scaffold(
         topBar = {
             TopBar(
-                logPath = AxeronRuntimeLog.filePath(),
                 onBack = { navigator.popBackStack() },
+                onExport = { exportLog() },
                 scrollBehavior = scrollBehavior,
             )
         },
-        snackbarHost = { SnackbarHost(snackBarHost) },
+        snackbarHost = { BottomInsetSnackbarHost(snackBarHost) },
     ) { paddingValues ->
-        Column(
+        SelectionContainer(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
-                .nestedScroll(scrollBehavior.nestedScrollConnection),
+                .nestedScroll(scrollBehavior.nestedScrollConnection)
+                .verticalScroll(rememberScrollState())
+                // 悬浮底栏：滚动内容底部留白（滚到底时最后一行不被玻璃栏遮住）
+                .padding(bottom = 120.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        enabled = !busy,
-                        onClick = { refresh() },
-                    ) { Text(stringResource(R.string.runtime_log_refresh)) }
-
-                    OutlinedButton(
-                        enabled = !busy,
-                        onClick = {
-                            copyToClipboard(context, AxeronRuntimeLog.snapshot())
-                            scope.launch { snackBarHost.showSnackbar(copiedText) }
-                        },
-                    ) { Text(stringResource(R.string.runtime_log_copy)) }
-
-                    OutlinedButton(
-                        enabled = !busy,
-                        onClick = {
-                            AxeronRuntimeLog.clear()
-                            refresh()
-                            scope.launch { snackBarHost.showSnackbar(clearedText) }
-                        },
-                    ) { Text(stringResource(R.string.runtime_log_clear)) }
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        enabled = !busy,
-                        onClick = {
-                            busy = true
-                            scope.launch {
-                                val block = withContext(Dispatchers.IO) { buildEnvSnapshot(context) }
-                                AxeronRuntimeLog.section("env snapshot")
-                                AxeronRuntimeLog.appendRaw(block)
-                                refresh()
-                                busy = false
-                            }
-                        },
-                    ) { Text(stringResource(R.string.runtime_log_snapshot)) }
-
-                    OutlinedButton(
-                        enabled = !busy,
-                        onClick = {
-                            busy = true
-                            scope.launch {
-                                val block = withContext(Dispatchers.IO) { dumpLogcat() }
-                                AxeronRuntimeLog.section("logcat -d")
-                                AxeronRuntimeLog.appendRaw(block)
-                                refresh()
-                                busy = false
-                            }
-                        },
-                    ) { Text(stringResource(R.string.runtime_log_logcat)) }
-
-                    OutlinedButton(
-                        enabled = !busy,
-                        onClick = {
-                            busy = true
-                            scope.launch {
-                                val r = withContext(Dispatchers.IO) { exportToDownload() }
-                                refresh()
-                                busy = false
-                                snackBarHost.showSnackbar(
-                                    r ?: failedText
-                                )
-                            }
-                        },
-                    ) { Text(stringResource(R.string.runtime_log_export)) }
-                }
-            }
-
             Text(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                text = stringResource(
-                    R.string.runtime_log_path,
-                    AxeronRuntimeLog.filePath() ?: "unavailable"
-                ),
-                style = MaterialTheme.typography.labelSmall,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                text = content.ifBlank { stringResource(R.string.runtime_log_empty) },
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-
-            SelectionContainer(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    // 悬浮底栏：滚动内容底部留白（滚到底时最后一项不被玻璃栏遮住）
-                    .padding(bottom = 120.dp),
-            ) {
-                Text(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
-                    text = content.ifBlank { stringResource(R.string.runtime_log_empty) },
-                    style = MaterialTheme.typography.bodySmall,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
         }
-    }
-}
-
-/** 复制到剪贴板。 */
-private fun copyToClipboard(context: Context, text: String) {
-    runCatching {
-        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText("AxManagerLog", text))
     }
 }
 
@@ -237,7 +138,7 @@ private fun copyToClipboard(context: Context, text: String) {
  * 只使用公开 API + [AxeronPluginService] 的公开 getter，全部包在 runCatching 里，
  * 任何一项失败都不影响其余项的采集。
  */
-private fun buildEnvSnapshot(context: Context): String {
+private fun buildEnvSnapshot(context: android.content.Context): String {
     val sb = StringBuilder()
     fun line(k: String, v: Any?) = sb.append(k).append(" = ").append(v).append('\n')
 
@@ -288,17 +189,6 @@ private fun buildEnvSnapshot(context: Context): String {
     return sb.toString()
 }
 
-/** 抓一次系统侧 logcat 快照（应用自身 uid 可见范围）。 */
-private fun dumpLogcat(): String = runCatching {
-    val process = Runtime.getRuntime().exec(
-        arrayOf("logcat", "-d", "-t", "800", "-v", "time")
-    )
-    val out = process.inputStream.bufferedReader().use { it.readText() }
-    process.waitFor()
-    process.destroy()
-    out.ifBlank { "(empty logcat)" }
-}.getOrElse { "logcat failed: ${it.message}" }
-
 /** 导出日志到 Download 目录，返回结果文案；失败返回 null。 */
 private fun exportToDownload(): String? = runCatching {
     val dir = File(Environment.getExternalStorageDirectory(), "Download")
@@ -307,7 +197,7 @@ private fun exportToDownload(): String? = runCatching {
     val target = File(dir, "AxManagerLog_" + stamp + ".txt")
     target.writeText(
         buildString {
-            append("=== AxManager runtime log ===\n")
+            append("=== Axter runtime log ===\n")
             append("file: ").append(AxeronRuntimeLog.filePath()).append('\n')
             append("=== log ===\n")
             append(AxeronRuntimeLog.snapshot())
@@ -321,30 +211,30 @@ private fun exportToDownload(): String? = runCatching {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TopBar(
-    logPath: String?,
     onBack: () -> Unit = {},
+    onExport: () -> Unit = {},
     scrollBehavior: TopAppBarScrollBehavior? = null,
 ) {
     TopAppBar(
         title = {
-            Column {
-                Text(
-                    text = stringResource(R.string.runtime_log),
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                if (logPath != null) {
-                    Text(
-                        text = logPath,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+            Text(
+                text = stringResource(R.string.runtime_log),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
         },
         navigationIcon = {
             IconButton(onClick = onBack) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+            }
+        },
+        actions = {
+            // 唯一的附加操作：导出（在右上角）
+            IconButton(onClick = onExport) {
+                Icon(
+                    imageVector = Icons.Filled.Save,
+                    contentDescription = stringResource(R.string.runtime_log_export),
+                )
             }
         },
         scrollBehavior = scrollBehavior,

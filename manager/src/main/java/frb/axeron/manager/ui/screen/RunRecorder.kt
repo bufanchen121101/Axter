@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.sp
 import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.annotation.RootGraph
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
+import frb.axeron.api.AxeronRuntimeLog
 import frb.axeron.manager.R
 import frb.axeron.manager.ai.CommandInspector
 import frb.axeron.manager.ai.RunConflictAnalyzer
@@ -136,24 +137,36 @@ fun RunRecorderScreen(navigator: DestinationsNavigator) {
     LaunchedEffect(reloadToken) {
         loading = true
         conflictLoading = true
-        val loaded = withContext(Dispatchers.IO) {
-            val groups = RunRecorderStore.listGroups(context)
-            // 同一遍 IO 里把冲突也算出来：入口卡片要显示冲突数量
-            groups to RunConflictAnalyzer.analyzeGroups(groups)
+        try {
+            val loaded = withContext(Dispatchers.IO) {
+                val groups = RunRecorderStore.listGroups(context)
+                // 同一遍 IO 里把冲突也算出来：入口卡片要显示冲突数量
+                groups to RunConflictAnalyzer.analyzeGroups(groups)
+            }
+            records = loaded.first
+            conflicts = loaded.second
+        } catch (t: Throwable) {
+            // 【修复】旧实现没有 try/finally：读目录 / 解析冲突抛异常时 loading 与
+            // conflictLoading 永远停在 true，整个页面停在骨架屏且无法下拉重试。
+            AxeronRuntimeLog.w("RunRecorder", "listGroups failed: ${t.message}")
+        } finally {
+            loading = false
+            conflictLoading = false
         }
-        records = loaded.first
-        conflicts = loaded.second
-        loading = false
-        conflictLoading = false
     }
 
     LaunchedEffect(opened, detailReloadToken) {
         val group = opened ?: return@LaunchedEffect
         detailLoading = true
-        detailCommands = withContext(Dispatchers.IO) {
-            RunRecorderStore.readGroupCommands(group)
+        try {
+            detailCommands = withContext(Dispatchers.IO) {
+                RunRecorderStore.readGroupCommands(group)
+            }
+        } catch (t: Throwable) {
+            AxeronRuntimeLog.w("RunRecorder", "readGroupCommands failed: ${t.message}")
+        } finally {
+            detailLoading = false
         }
-        detailLoading = false
     }
 
     // 详情视图下拦截系统返回键：先回到列表，而不是直接退出本页。

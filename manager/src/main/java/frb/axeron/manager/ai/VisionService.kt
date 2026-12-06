@@ -118,14 +118,13 @@ object VisionService {
         if (!imageDataUrl.startsWith("data:image/")) {
             return@withContext VisionResult(false, error = "图片格式不支持（需要 data:image/... 的 data URL）")
         }
-        // 【1.4.5】路由统一按「有效官方路由」判断：
-        // 官方默认 AI 关闭时，即使存档里还选着 nemotron，也自动改走自定义识图 API，
-        // 与识图面板（官方关闭只显示自定义填写区）保持同一口径。
+        // 【1.5.0】识图是唯一保留的官方能力：官方路由已不再与任何聊天开关联动，
+        // 只在「访问口令缺失 / 服务不可达」时报错。
         if (!AIConfigStore.visionAvailable()) {
             return@withContext VisionResult(
                 false,
                 error = if (AIConfigStore.visionUseOfficialEffective) {
-                    "官方识图不可用：官方默认 AI 未开启或访问口令缺失"
+                    "官方识图不可用：访问口令缺失或服务不可达"
                 } else {
                     "自定义识图未配置：请填写 Base URL、API Key 与模型名"
                 },

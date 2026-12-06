@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">AxManagerD</string>
+    <string name="app_name">Axter</string>
     <string name="home_running">运行中</string>
     <string name="notification_warn_miui">MIUI用户可能需要将通知切换为原生样式。</string>
     <string name="notification_warn_miui_2">否则您可能无法从通知中输入配对码。</string>
@@ -39,7 +39,7 @@
     <string name="plugin_update_json_empty">无</string>
     <string name="ignite">重载</string>
     <string name="what_is_ignite">什么是重载？</string>
-    <string name="what_is_ignite_msg"><![CDATA[重载是 AxManagerD 中替代重启的方式，您可以在主页右上角的关机按钮里选择重载]]></string>
+    <string name="what_is_ignite_msg"><![CDATA[重载是 Axter 中替代重启的方式，您可以在主页右上角的关机按钮里选择重载]]></string>
     <string name="understand">我知道了</string>
     <string name="re_ignite_now">立刻重载</string>
     <string name="install">安装</string>
@@ -57,7 +57,7 @@
     <string name="ask_uninstall_plugin">卸载插件？</string>
     <string name="rollback_uninstall">恢复卸载</string>
     <string name="uninstall_rollback_no_log">未找到该插件的拦截指令日志，无法生成恢复脚本。</string>
-    <string name="uninstall_rollback_no_ai">未配置云端 AI，无法生成恢复脚本。直接卸载？</string>
+    <string name="uninstall_rollback_no_ai">未配置 API 密钥，无法生成恢复脚本。直接卸载？</string>
     <string name="uninstall_rollback_generating">正在生成恢复脚本…</string>
     <string name="cancel">取消</string>
     <string name="uninstall_plugin_confirmation">您确定要卸载插件 %s 吗？</string>
@@ -77,14 +77,14 @@
     <string name="connect_tcp_debugging">连接 TCP 端口</string>
     <string name="stop_tcp_debugging">停止 TCP 端口</string>
     <string name="enable_wireless_debugging">启用无线调试</string>
-    <string name="enable_wireless_debugging_msg">请在“开发者选项”中启用“无线调试”，当网络变化时，“无线调试”会自动禁用。\n\n注意，请勿禁用“开发者选项”或“USB 调试”，否则 AxManagerD 服务将停止。</string>
+    <string name="enable_wireless_debugging_msg">请在“开发者选项”中启用“无线调试”，当网络变化时，“无线调试”会自动禁用。\n\n注意，请勿禁用“开发者选项”或“USB 调试”，否则 Axter 服务将停止。</string>
     <string name="open_developer_opt">开发者</string>
     <string name="step_by_step">步骤指南</string>
     <string name="instruction">操作说明</string>
     <string name="enable_notification">授予通知权限</string>
     <string name="start_pairing">开始配对</string>
     <string name="activate_by_root">直接激活（仅限拥有 Root 权限的设备）</string>
-    <string name="activate_by_root_msg"><![CDATA[此外，AxManagerD 还可以通过 Root 权限实现开机自启。如果未实现，请检查系统或 Root 管理器是否限制了 AxManagerD。<br>您可以参考%s。]]></string>
+    <string name="activate_by_root_msg"><![CDATA[此外，Axter 还可以通过 Root 权限实现开机自启。如果未实现，请检查系统或 Root 管理器是否限制了 Axter。<br>您可以参考%s。]]></string>
     <string name="adb_tcp_not_ready">端口未就绪 %d</string>
     <string name="adb_tcp_stopped">停止端口成功</string>
     <string name="failed_to_stop_adb_tcp">无法停止端口</string>
@@ -117,7 +117,7 @@
     <string name="install_backup">备份安装</string>
     <string name="install_backup_desc">安装到独立的备份目录并快照初始状态，卸载时可回滚改动。</string>
     <string name="export_running_log">导出运行日志</string>
-    <string name="export_running_log_desc">将 axeron/logs/ 下的所有 AxManagerD 运行日志复制到下载目录。</string>
+    <string name="export_running_log_desc">将 axeron/logs/ 下的所有 Axter 运行日志复制到下载目录。</string>
     <string name="export_running_log_empty">没有可导出的运行日志</string>
     <string name="failed_to_save_log">保存日志失败：%s</string>
     <string name="ask_install_plugin">安装插件？</string>
@@ -133,9 +133,9 @@
     <string name="idle">空闲</string>
     <string name="support_me">支持作者</string>
     <string name="not_available_yet">暂不可用</string>
-    <string name="support_me_msg">AxManagerD 是完全免费且开源的。如果您觉得它有用，请关注该项目并考虑在 GitHub 上点亮 Star 。</string>
-    <string name="learn_more">关于 AxManagerD</string>
-    <string name="learn_more_msg">了解如何使用 AxManagerD 以及如何制作插件</string>
+    <string name="support_me_msg">Axter 是完全免费且开源的。如果您觉得它有用，请关注该项目并考虑在 GitHub 上点亮 Star 。</string>
+    <string name="learn_more">关于 Axter</string>
+    <string name="learn_more_msg">了解如何使用 Axter 以及如何制作插件</string>
     <string name="updating">更新中…</string>
     <string name="server_updating_version" formatted="false"><![CDATA[更新中: %d → %d]]></string>
     <string name="version_pid" formatted="false">版本: %d | 进程ID: %d</string>
@@ -144,7 +144,7 @@
     <string name="home_need_fix">需要额外的步骤</string>
     <string name="home_need_fix_msg">点击查看修复方法</string>
     <string name="home_not_running">未激活</string>
-    <string name="home_not_running_msg">点击以激活 AxManagerD</string>
+    <string name="home_not_running_msg">点击以激活 Axter</string>
     <!-- 【v1.3.1】主页布局稿 v4 / v6：状态卡统计、设备信息小节、设备所有者徽标 -->
     <string name="home_stats">%1$d 个特权 · %2$d 个模块</string>
     <string name="home_device_info">设备信息</string>
@@ -180,9 +180,9 @@
     <string name="privilege_confirm_generic">将对「%1$s」执行「%2$s」。是否继续？</string>
     <string name="quick_shell">快速终端</string>
     <string name="quick_terminal_title">快速终端</string>
-    <string name="activate_service_not_ready">Axeron 服务尚未就绪（未跳转）。请重试一次，或查看日志标签 AxManagerBinder。</string>
+    <string name="activate_service_not_ready">Axeron 服务尚未就绪（未跳转）。请重试一次，或查看日志标签 AxterBinder。</string>
     <string name="quick_shell_short">QShell</string>
-    <string name="quick_shell_not_supported">请先激活 AxManagerD</string>
+    <string name="quick_shell_not_supported">请先激活 Axter</string>
     <string name="save">保存</string>
     <string name="exec">执行</string>
     <string name="send">分享</string>
@@ -202,27 +202,30 @@
     <string name="axeron_permission">AX-权限接管</string>
     <string name="axeron_permission_desc">使用基于 Shizuku-API 构建的 Ax-Environment 接管授权请求</string>
     <string name="tcp_mode">无线调试模式</string>
-    <string name="tcp_mode_desc">允许 AxManagerD 在没有 Wi-Fi 的情况下自动激活（AxManagerD 在开机后至少激活过一次）</string>
+    <string name="tcp_mode_desc">允许 Axter 在没有 Wi-Fi 的情况下自动激活（Axter 在开机后至少激活过一次）</string>
     <string name="invalid_port">端口必须介于 1024 和 65535 之间</string>
     <string name="reactive_to_apply">重新激活以应用更改</string>
     <string name="active_on_boot">开机自启</string>
+    <string name="boot_start_root_switch">Root 开机自启动</string>
+    <string name="boot_start_root_desc">开机后以 root 身份启动 Axeron 服务，并同时拉起已安装的模块。</string>
+    <string name="boot_start_root_no_root">未检测到 root。先给 Axter 授予 root 权限，该开关才可打开。</string>
     <string name="failed_to_start">启动失败</string>
     <string name="activate_success">激活成功</string>
     <string name="please_wait">请稍候…</string>
     <string name="view_command_message">`%s`\n\n还有其他注意事项，请确认您已阅读步骤指南。</string>
     <string name="activate_by_computer">通过电脑命令行激活</string>
-    <string name="activate_by_computer_desc">对于没有 Root 的设备，需要使用 ADB 激活 AxManagerD（需要连接电脑）。每次设备重启后都需要重复此操作。</string>
+    <string name="activate_by_computer_desc">对于没有 Root 的设备，需要使用 ADB 激活 Axter（需要连接电脑）。每次设备重启后都需要重复此操作。</string>
     <string name="activate_by_wireless">通过无线调试激活</string>
-    <string name="activate_by_wireless_desc">在 Android 11 或更高版本上，您可以通过无线调试激活 AxManagerD，而无需连接到计算机。\n\n请先查看步骤指南。</string>
+    <string name="activate_by_wireless_desc">在 Android 11 或更高版本上，您可以通过无线调试激活 Axter，而无需连接到计算机。\n\n请先查看步骤指南。</string>
     <string name="view_command">查看命令</string>
     <string name="share_command">分享命令</string>
-    <string name="active_on_boot_desc">设备开机时自动激活 AxManagerD（实验性功能，通过 Android 11+ 上的 Root/ADB 实现）</string>
+    <string name="active_on_boot_desc">设备开机时自动激活 Axter（实验性功能，通过 Android 11+ 上的 Root/ADB 实现）</string>
     <string name="ignite_when_relog">自动重载</string>
-    <string name="ignite_when_relog_desc">启动 AxManagerD 时将尝试自动激活服务</string>
-    <string name="reset_path">重置 AxManagerD</string>
-    <string name="reset_path_desc">此操作将恢复 AxManagerD 至初始状态并删除您的所有插件</string>
-    <string name="ask_reset_path">立即重置 AxManagerD？</string>
-    <string name="ask_reset_path_desc">此操作将恢复 AxManagerD 至初始状态并删除您的所有插件\n\n目录 %s</string>
+    <string name="ignite_when_relog_desc">启动 Axter 时将尝试自动激活服务</string>
+    <string name="reset_path">重置 Axter</string>
+    <string name="reset_path_desc">此操作将恢复 Axter 至初始状态并删除您的所有插件</string>
+    <string name="ask_reset_path">立即重置 Axter？</string>
+    <string name="ask_reset_path_desc">此操作将恢复 Axter 至初始状态并删除您的所有插件\n\n目录 %s</string>
     <string name="reset">重置</string>
     <string name="settings_editor">设置编辑器</string>
     <string name="developer_and_maintainer">开发者 | 维护者</string>
@@ -251,11 +254,11 @@
 
     <!-- Device Owner / Dhizuku activation -->
     <string name="activate_permission_group">激活方式</string>
-    <string name="activate_permission_group_desc">选择授予 AxManagerD 系统级权限的方式，不同方式提供的能力有所差异。</string>
+    <string name="activate_permission_group_desc">选择授予 Axter 系统级权限的方式，不同方式提供的能力有所差异。</string>
 
     <!-- ===== 三段式分区标题（授权 / 激活） ===== -->
     <string name="section_title_authorization">授权</string>
-    <string name="section_desc_authorization">授予 AxManagerD 系统级权限。以下每一项都是独立授权，可单独授予或撤销。</string>
+    <string name="section_desc_authorization">为 Axter 获得更多的权限</string>
     <string name="section_title_activation">激活</string>
     <string name="section_desc_activation">启动 Axeron 服务。以下任意一种方式均可，效果都是让服务运行起来。</string>
 
@@ -266,7 +269,7 @@
     <string name="new_perm_dp_active_label">已用 DP 角色激活</string>
     <string name="app_manage_title">软件管理</string>
     <string name="runtime_log">运行日志</string>
-    <string name="runtime_log_desc">查看 / 复制 / 导出 AxManagerD 运行日志（模块安装、权限路由、环境注入）。</string>
+    <string name="runtime_log_desc">查看 / 复制 / 导出 Axter 运行日志（模块安装、权限路由、环境注入）。</string>
     <string name="runtime_log_refresh">刷新</string>
     <string name="runtime_log_copy">复制全部</string>
     <string name="runtime_log_clear">清空</string>
@@ -277,7 +280,7 @@
     <string name="runtime_log_copied">日志已复制到剪贴板</string>
     <string name="runtime_log_cleared">日志已清空</string>
     <string name="runtime_log_failed">导出失败</string>
-    <string name="runtime_log_empty">暂无日志。请先复现问题，再点「刷新」。</string>
+    <string name="runtime_log_empty">暂无日志。</string>
     <string name="runtime_log_path">日志文件：%1$s</string>
     <string name="app_manage_entry_desc">冻结 / 挂起 / 隐藏 / 卸载应用（DO · DP · Shell）</string>
     <string name="new_perm_section_desc">适用于砍掉「设备所有者 / 资料所有者」的国产 ROM。通过 shell 授予 DEVICE_POLICY_MANAGEMENT 角色（DP）与 WRITE_SECURE_SETTINGS（WS），解锁 73 项系统权限，包括静默管理设备管理员、读写任意系统设置。</string>
@@ -350,7 +353,7 @@
     <string name="shizuku_granted">已授予 Shizuku 权限</string>
     <string name="shizuku_revoke">撤销 Shizuku 权限</string>
     <string name="dhizuku_section">Dhizuku / 设备所有者</string>
-    <string name="dhizuku_section_desc">激活设备所有者，让 AxManagerD（及其模块）在无 Root 的情况下拥有系统级能力。</string>
+    <string name="dhizuku_section_desc">激活设备所有者，让 Axter（及其模块）在无 Root 的情况下拥有系统级能力。</string>
     <string name="dhizuku_grant">申请 Dhizuku 授权</string>
     <string name="dhizuku_granted">已获得 Dhizuku 授权</string>
     <string name="dhizuku_not_granted">未获得 Dhizuku 授权</string>
@@ -363,7 +366,7 @@
     <string name="device_owner_inactive">设备所有者未激活</string>
     <string name="device_owner_revoke">撤销设备所有者</string>
     <string name="device_owner_revoke_confirm">撤销设备所有者权限？</string>
-    <string name="device_owner_revoke_desc">将撤销 AxManagerD 通过指令获得的设备所有者/工作资料所有者权限。撤销后相关系统级能力将失效。</string>
+    <string name="device_owner_revoke_desc">将撤销 Axter 通过指令获得的设备所有者/工作资料所有者权限。撤销后相关系统级能力将失效。</string>
     <string name="device_owner_revoked">已撤销设备所有者权限</string>
     <string name="device_owner_revoke_failed">撤销失败（可能无需撤销或权限不允许）</string>
     <string name="profile_owner_active">工作资料所有者已激活</string>
@@ -383,10 +386,10 @@
     <string name="other_permission_config">其他权限配置</string>
     <!-- Keep Alive -->
     <string name="keep_alive">后台保活</string>
-    <string name="keep_alive_desc">保持 AxManagerD 在后台运行，避免被系统杀死（需要设备所有者权限）</string>
-    <string name="keep_alive_title">AxManagerD 正在运行</string>
+    <string name="keep_alive_desc">保持 Axter 在后台运行，避免被系统杀死（需要设备所有者权限）</string>
+    <string name="keep_alive_title">Axter 正在运行</string>
     <string name="keep_alive_channel">后台保活</string>
-    <string name="keep_alive_channel_desc">让 AxManagerD 在后台保持运行</string>
+    <string name="keep_alive_channel_desc">让 Axter 在后台保持运行</string>
     <!-- 【v1.3.1】保活通知展开后的「停止」按钮文案（仿 shevery 的通知栏保活） -->
     <string name="keep_alive_action_stop">停止</string>
 
@@ -697,14 +700,14 @@
          不再是 DO 加固开关，改为「保活通知」开关（控制通知栏保活通知及其「停止」按钮）。 -->
     <string name="do_keep_alive">保活通知</string>
     <string name="do_keep_alive_desc">在消息栏常驻显示保活通知：点通知右侧箭头展开后可以看到「停止」按钮，点一下即结束保活，由你自己决定保活是否继续。打开此开关会立即启动保活并显示通知。</string>
-    <string name="axmanagerd_modules">AxManagerD 模块</string>
+    <string name="axmanagerd_modules">Axter 模块</string>
     <string name="axmanagerd_modules_desc">此链接内的模块都是经过官方测试的模块</string>
-    <string name="plugin_compat">插件兼容</string>
-    <string name="plugin_compat_desc">分析并识别结构相似但未声明 axeronPlugin 字段的 Magisk / KernelSU 模块，并将其作为兼容插件安装。</string>
+    <string name="plugin_compat">模块兼容</string>
+    <string name="plugin_compat_desc">分析并识别结构相似但未声明 axeronPlugin 字段的 Magisk / KernelSU 模块，并将其作为兼容模块安装。</string>
     <string name="shizuku_not_granted">未授予 Shizuku 权限</string>
     <string name="shizuku_not_running">Shizuku 未运行，请先启动 Shizuku。</string>
     <string name="dhizuku_request_permission_title">是否授予「%s」设备所有者权限？</string>
-    <string name="dhizuku_request_permission_desc">该应用可通过 AxManagerD 执行设备所有者（Dhizuku 兼容）相关操作。请仅授权给可信应用。</string>
+    <string name="dhizuku_request_permission_desc">该应用可通过 Axter 执行设备所有者（Dhizuku 兼容）相关操作。请仅授权给可信应用。</string>
     <string name="dhizuku_allow">允许</string>
     <string name="dhizuku_deny">拒绝</string>
     <string name="dhizuku_permission_manage">管理设备所有者授权</string>
@@ -720,20 +723,33 @@
     <string name="device_owner_removing">正在移除…</string>
     <string name="device_owner_removed">设备所有者已移除，应用恢复为普通权限运行。</string>
     <string name="device_owner_remove_failed">移除失败：%s。可尝试下方的兜底指令。</string>
-    <string name="device_owner_remove_confirm_message">此操作将解除 AxManagerD 的设备所有者特权，部分高级功能在重新激活前将不可用。确定继续？</string>
+    <string name="device_owner_remove_confirm_message">此操作将解除 Axter 的设备所有者特权，部分高级功能在重新激活前将不可用。确定继续？</string>
     <string name="device_owner_fallback_show">显示兜底指令</string>
     <string name="device_owner_fallback_hide">隐藏兜底指令</string>
-    <string name="device_owner_remove_fallback_desc">若应用内移除在你的设备上无效，可在 adb shell 中执行以下指令，然后重启 AxManagerD 以刷新状态。</string>
+    <string name="device_owner_remove_fallback_desc">若应用内移除在你的设备上无效，可在 adb shell 中执行以下指令，然后重启 Axter 以刷新状态。</string>
     <string name="device_owner_remove_fallback_command">adb shell dpm remove-active-admin %s/%s</string>
     <string name="device_owner_remove_command">兜底指令</string>
     <!-- Device Owner 增强激活（用设备所有者替代 ADB 激活） -->
     <string name="activate_by_owner">通过设备所有者激活</string>
-    <string name="activate_by_owner_desc">把 AxManagerD 设为设备所有者，让它自行打开 ADB 并通过 127.0.0.1 回连。此方式替代电脑 ADB 激活，只需设置一次。</string>
-    <string name="owner_activate_prereq_title">第 1 步 · 将 AxManagerD 设为设备所有者</string>
+    <string name="activate_by_owner_desc">把 Axter 设为设备所有者，让它自行打开 ADB 并通过 127.0.0.1 回连。此方式替代电脑 ADB 激活，只需设置一次。</string>
+    <string name="owner_activate_prereq_title">第 1 步 · 将 Axter 设为设备所有者</string>
     <string name="owner_activate_prereq_desc">在电脑（或已有的 shell）中执行一次以下指令：</string>
     <string name="owner_activate_adb_title">第 2 步 · 打开 ADB 并连接</string>
-    <string name="owner_activate_adb_desc">AxManagerD 将以设备所有者权限打开 ADB（含无线调试），重启 adbd 进入 TCP 模式，然后连接 127.0.0.1 获取 shell。</string>
-    <string name="owner_activate_start">打开 ADB 并激活</string>
+    <string name="owner_activate_adb_desc">Axter 将以设备所有者权限打开 ADB（含无线调试），重启 adbd 进入 TCP 模式，然后连接 127.0.0.1 获取 shell。</string>
+    <string name="owner_activate_start">激活</string>
+    <!-- 【v2.0.0 Root 接入】授权区 Root 卡片 -->
+    <string name="root_permission_title">Root 权限</string>
+    <string name="root_permission_desc">自动识别设备上的 Root 管理器（Magisk / KernelSU / APatch）并申请超级用户权限。</string>
+    <string name="root_state_granted">已授权</string>
+    <string name="root_state_denied">已检测到 Root，未授权</string>
+    <string name="root_state_none">未检测到 Root</string>
+    <string name="root_manager_label">管理器</string>
+    <string name="root_version_label">版本</string>
+    <string name="root_request">申请 Root 权限</string>
+    <string name="root_recheck">重新检测</string>
+    <string name="root_no_root_msg">设备上未检测到 Root。请先安装 Magisk / KernelSU / APatch。</string>
+    <string name="root_denied_msg">Root 权限被拒绝或未授予。</string>
+    <string name="root_granted_msg">Root 权限已授予。</string>
     <string name="owner_activate_running">正在打开 ADB…</string>
     <string name="owner_activate_need_owner">需要设备所有者权限，请先完成第 1 步。</string>
     <string name="owner_activate_ready">已检测到设备所有者，可以激活。</string>
@@ -742,7 +758,7 @@
     <string name="owner_activate_no_port">打开 ADB 后未能检测到 ADB TCP 端口。</string>
     <string name="owner_activate_tcp_port">ADB TCP 端口：%d</string>
     <string name="liquid_glass_title">底边栏美化</string>
-    <string name="liquid_glass_desc"></string>
+    <string name="liquid_glass_desc">打开后底栏换成悬浮胶囊样式：圆角胶囊容器、实心色块选中项、纯白图标；关闭则显示普通底栏。</string>
     <string name="liquid_glass_requires_13"></string>
     <string name="liquid_glass_press_title">液态按压效果</string>
     <string name="liquid_glass_press_desc">按压玻璃控件时轻微鼓起并增强高光。</string>
@@ -767,18 +783,18 @@
     <string name="lockscreen_org_save">应用</string>
     <!-- 开机自动启动（无线调试预热，v1.6.1） -->
     <string name="boot_start_switch">设备所有者自启动</string>
-    <string name="boot_start_switch_desc">开启后会生成并记住一个固定 ADB 端口。重启后设备所有者会自动保持无线调试开启，进入 AxManagerD 点击「激活」即可直接连接该端口，无需再搜索。需要设备所有者权限。</string>
+    <string name="boot_start_switch_desc">开启后会生成并记住一个固定 ADB 端口。重启后设备所有者会自动保持无线调试开启，进入 Axter 点击「激活」即可直接连接该端口，无需再搜索。需要设备所有者权限。</string>
     <string name="boot_start_channel_name">开机启动</string>
-    <string name="boot_start_channel_desc">开机后自动恢复 AxManagerD 时显示进度。</string>
-    <string name="boot_start_notification_title">正在启动 AxManagerD</string>
+    <string name="boot_start_channel_desc">开机后自动恢复 Axter 时显示进度。</string>
+    <string name="boot_start_notification_title">正在启动 Axter</string>
     <string name="boot_start_enabling_adb">正在打开 ADB…</string>
     <string name="boot_start_discovering_port">正在发现无线调试端口…</string>
     <string name="boot_start_connecting">正在连接 127.0.0.1…</string>
     <string name="boot_start_retrying">正在重试…</string>
-    <string name="boot_start_success">AxManagerD 已启动。</string>
-    <string name="boot_start_failed">开机自启失败。点击打开 AxManagerD 手动激活。</string>
+    <string name="boot_start_success">Axter 已启动。</string>
+    <string name="boot_start_failed">开机自启失败。点击打开 Axter 手动激活。</string>
     <string name="boot_start_autostart_title">允许自启动</string>
-    <string name="boot_start_autostart_desc">部分系统会拦截开机广播，请到自启动白名单中允许 AxManagerD。</string>
+    <string name="boot_start_autostart_desc">部分系统会拦截开机广播，请到自启动白名单中允许 Axter。</string>
     <string name="boot_start_autostart_action">打开自启动设置</string>
 
 
@@ -796,9 +812,9 @@
     <string name="shizuku_activate_profile_owner">激活资料所有者（单用户）</string>
     <!-- Shizuku 一键激活服务（参考星野 Scene 的 up.sh 思路：用 Shizuku 身份跑一条启动命令） -->
     <string name="shizuku_launch_title">通过 Shizuku 激活</string>
-    <string name="shizuku_launch_desc">已授予 Shizuku 权限时，可直接用 Shizuku（shell）身份启动 AxManagerD 服务，无需电脑、无需重启设备。</string>
+    <string name="shizuku_launch_desc">已授予 Shizuku 权限时，可直接用 Shizuku（shell）身份启动 Axter 服务，无需电脑、无需重启设备。</string>
     <string name="shizuku_launch_action">用 Shizuku 激活</string>
-    <string name="shizuku_launch_copy">复制指令</string>
+    <string name="shizuku_launch_copy">显示指令</string>
     <string name="shizuku_launch_ready">Shizuku 已授权，可一键激活</string>
     <string name="shizuku_launch_not_ready">尚未授予 Shizuku 权限</string>
     <string name="owner_transfer_title">权限转移</string>
@@ -927,4 +943,16 @@
     <string name="cmd_sheet_confirm_body">它会直接写入系统，可能无法撤销。</string>
     <string name="cmd_sheet_confirm_ok">仍然执行</string>
     <string name="cmd_sheet_cancel">取消</string>
+    <!-- 主页：状态卡统计 / 身份条 / DO 闸门 / 重启（v1.5.0） -->
+    <string name="home_privilege_count">特权</string>
+    <string name="home_auth_method">授权方式</string>
+    <string name="home_module_count">模块</string>
+    <string name="do_gate_on">开启</string>
+    <string name="do_gate_off">关闭</string>
+    <string name="root_mode_temporary">临时</string>
+    <string name="home_reboot">重启</string>
+    <string name="home_rebooting">重启中…</string>
+    <string name="reboot_confirm_title">重启设备？</string>
+    <string name="reboot_confirm_body">设备将立即重启，未保存的进度会丢失。</string>
+    <string name="root_shell_start_failed">以 root 启动服务失败</string>
 </resources>

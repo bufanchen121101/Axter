@@ -1,6 +1,18 @@
-Required Notice: Copyright (c) 2026 bufanchen121101 (AxManagerD)
-<https://github.com/bufanchen121101/AxManagerD>
+Axter
+Copyright (c) 2026 bufanchen121101
+https://github.com/bufanchen121101/Axter
 
-The PolyForm Noncommercial License 1.0.0 (see LICENSE) covers the original
-source code of AxManagerD only. Third-party components keep their own
-licenses; see LICENSING.md for the per-path breakdown.
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE.  See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+this program.  If not, see <https://www.gnu.org/licenses/>.
+
+The full license text is in LICENSE.  Third-party components keep their own
+licenses; see LICENSING.md for the breakdown.

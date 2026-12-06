@@ -29,37 +29,17 @@ import frb.axeron.manager.ui.theme.LocalGlassEdgeEnabled
 fun Modifier.glassEdge(shape: Shape): Modifier = composed {
     if (!LocalGlassEdgeEnabled.current) return@composed this
 
-    this
-        // 最外层：很宽、很淡 —— 「模糊」的扩散感来源
-        .border(
-            width = 4.dp,
-            brush = sheen(
-                Color.White.copy(alpha = 0.10f),
-                Color.White.copy(alpha = 0.03f),
-                Color.White.copy(alpha = 0.07f)
-            ),
-            shape = shape
-        )
-        // 中间层：过渡
-        .border(
-            width = 2.dp,
-            brush = sheen(
-                Color.White.copy(alpha = 0.22f),
-                Color.White.copy(alpha = 0.08f),
-                Color.White.copy(alpha = 0.15f)
-            ),
-            shape = shape
-        )
-        // 最内层：那一条实感白线
-        .border(
-            width = 1.dp,
-            brush = sheen(
-                Color.White.copy(alpha = 0.90f),
-                Color.White.copy(alpha = 0.30f),
-                Color.White.copy(alpha = 0.65f)
-            ),
-            shape = shape
-        )
+    // 【平铺化】原来 4dp / 2dp / 1dp 三层叠加，越靠里越亮，视觉上是一条「凸起的亮边」。
+    // 现在只保留单层 1dp 的淡描边：既能收住半透明卡片的边界，又不会显得凸起。
+    this.border(
+        width = 1.dp,
+        brush = sheen(
+            Color.White.copy(alpha = 0.26f),
+            Color.White.copy(alpha = 0.10f),
+            Color.White.copy(alpha = 0.18f)
+        ),
+        shape = shape
+    )
 }
 
 /** 左上 → 右下的线性渐变（`end = Offset.Infinite` 表示取绘制区域的右下角）。 */

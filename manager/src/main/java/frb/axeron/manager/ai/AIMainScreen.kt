@@ -14,7 +14,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Cloud
-import androidx.compose.material.icons.filled.Dangerous
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Psychology
@@ -46,10 +45,8 @@ import com.ramcosta.composedestinations.annotation.RootGraph
 import com.ramcosta.composedestinations.generated.destinations.AiReferenceScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.ChatSettingsScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.CloudModelScreenDestination
-import com.ramcosta.composedestinations.generated.destinations.DangerCodeScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.WhitelistScreenDestination
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
-import frb.axeron.manager.ai.axkey.AxKeyProvider
 import frb.axeron.manager.ui.component.LocalBottomBarInset
 import frb.axeron.manager.ui.component.SettingsItem
 import kotlinx.coroutines.launch
@@ -59,7 +56,7 @@ import kotlinx.coroutines.launch
  *
  * 自上而下：
  * 1. 微型分析模型 开关（最上方）
- * 2. 云端 AI 板块：官方默认 AI + 自定义 API 配置 + 对话（整合为一个板块）
+ * 2. 云端 AI 板块：用户自己的 API 配置 + 对话（整合为一个板块）
  * 3. 危险代码库
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -116,10 +113,8 @@ fun AIMainScreen(navigator: DestinationsNavigator) {
                 onSwitchChange = { AIConfigStore.setAiEngineEnabled(it) },
             )
 
-            // ============ 1. 连接云端 AI（中转站）—— 第二位置、醒目入口 ============
-            // 【v1.9.1】按需求从「云端 AI」板块中独立出来，固定在总开关下方，
-            // 用高亮提示条 + 星标标题强调，避免用户找不到连接入口。
-            OfficialConnectSection()
+            // 【1.5.0】原「连接云端 AI（中转站）」入口已移除：免费官方聊天链路已删除，
+            // 不再需要手动换取设备密钥（识图会在需要时自动取钥，无需用户操作）。
 
             // ============ 2. 拦截抓取时长（自「云端模型」页迁移至此） ============
             TraceTimeoutSection()
@@ -135,19 +130,11 @@ fun AIMainScreen(navigator: DestinationsNavigator) {
                 onClick = { navigator.navigate(WhitelistScreenDestination) },
             )
 
-            // ============ 4. 危险代码库 ============
-            SettingsItem(
-                iconVector = Icons.Filled.Dangerous,
-                label = "危险代码库",
-                description = "自定义危险规则代码的导入与导出",
-                onClick = { navigator.navigate(DangerCodeScreenDestination) },
-            )
-
-            // ============ 5. AI 参考文档（底层提示词 / 参考代码库 / 危险代码库） ============
+            // ============ 4. AI 参考文档（底层提示词 / 参考代码库） ============
             SettingsItem(
                 iconVector = Icons.Filled.MenuBook,
                 label = "AI 参考文档",
-                description = "集中查阅：AI 底层提示词、内置参考代码库（规则）与危险代码库",
+                description = "集中查阅：AI 底层提示词与内置参考代码库（规则）",
                 onClick = { navigator.navigate(AiReferenceScreenDestination) },
             )
         }
@@ -155,8 +142,9 @@ fun AIMainScreen(navigator: DestinationsNavigator) {
 }
 
 /**
- * 云端 AI 板块：官方默认 AI + 自定义 API 配置。
+ * 云端 AI 板块：用户自己的 API 配置 + 对话设置。
  *
+ * 【1.5.0】官方免费云端 AI 已移除，本板块只剩「自定义 API 配置」入口。
  * 注意：原「云端对话」页面已下线 —— 对话能力统一放在
  * 「模块 → 制作模块 → AI 辅助」里（按工程隔离，见 ModuleDevScreen.AiAssistTab），
  * 这里只保留连接与配置入口，避免两个对话入口造成困惑。
@@ -166,11 +154,11 @@ private fun CloudAiSection(navigator: DestinationsNavigator) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SectionHeader("云端 AI 配置")
 
-        // 配置入口（官方默认 AI + 自定义 API）
+        // 配置入口（用户自己的 API：网址 / Key / 模型）
         SettingsItem(
             iconVector = Icons.Filled.Cloud,
             label = "云端模型配置",
-            description = "官方默认 AI / 自定义 API 地址、Key、模型",
+            description = "填写你自己的 API 地址、Key、模型",
             onClick = { navigator.navigate(CloudModelScreenDestination) },
         )
 
@@ -183,133 +171,6 @@ private fun CloudAiSection(navigator: DestinationsNavigator) {
             onClick = { navigator.navigate(ChatSettingsScreenDestination) },
         )
     }
-}
-
-/**
- * 「连接官方 AI」入口（v1.4.0 新增）。
- *
- * 为什么需要：官方 AI 走中转站 + 每日动态密钥，客户端必须先用构建期注入的
- * 访问密码换取「日钥」才能发起对话。旧实现只在第一次发送时静默取钥，失败时界面上
- * 没有任何可分辨的反馈 —— 用户看到的就是「点了发送没反应」。
- *
- * 这里给一个显式入口：点击即真实打一次取钥请求（不吃本地缓存），结果（成功 /
- * 失败精确原因）直接显示在卡片里，用户能自行确认密钥到底拿到了没有。
- *
- * 【1.4.0 分流】只有「制作模块」的对话走中转站，其余 AI 功能走内置 NVIDIA 直连，
- * 因此本卡片是「制作模块专用」，不是全应用 AI 的前置条件。
- */
-@Composable
-private fun OfficialConnectSection() {
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    var state by remember { mutableStateOf(AxKeyProvider.keyState()) }
-    var resultText by remember { mutableStateOf<String?>(null) }
-    var resultOk by remember { mutableStateOf(false) }
-
-    val statusText = when {
-        busy -> "正在校验序列号并连接服务器…"
-        // 【1.4.0 安全要求】不在界面展示密钥内容与到期时间：
-        // 密钥做了构建期混淆 + 传输加密，界面一旦显示前几位/有效期，
-        // 等于把「何时换钥、钥匙长什么样」暴露给截图与旁观者。
-        state.hasKey -> "已连接 · 设备密钥可用"
-        else -> "未连接 · 制作模块对话前请先连接"
-    }
-
-    val doConnect: () -> Unit = {
-        if (!busy) {
-            busy = true
-            resultText = null
-            scope.launch {
-                try {
-                    when (val r = AxKeyProvider.connect(forceRefresh = true)) {
-                        is AxKeyProvider.ConnectResult.Ok -> {
-                            state = AxKeyProvider.keyState()
-                            resultOk = true
-                            // 【1.4.0 安全要求】不显示密钥片段与到期时间，只报「可用」
-                            resultText = "连接成功，序列号校验通过"
-                        }
-                        is AxKeyProvider.ConnectResult.Fail -> {
-                            state = AxKeyProvider.keyState()
-                            resultOk = false
-                            resultText = "连接失败：${r.message}"
-                        }
-                    }
-                } catch (t: Throwable) {
-                    if (t is kotlinx.coroutines.CancellationException) throw t
-                    resultOk = false
-                    resultText = "连接异常：${t.message ?: t.javaClass.simpleName}"
-                } finally {
-                    busy = false
-                }
-            }
-        }
-    }
-
-    // 【v1.9.1】醒目入口：独立标题 + 高亮提示条，固定在 AI 设置页第二个位置。
-    SectionHeader("⭐ 连接云端 AI（中转站）")
-    Surface(
-        color = MaterialTheme.colorScheme.primaryContainer,
-        shape = MaterialTheme.shapes.medium,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp),
-    ) {
-        Text(
-            text = "推荐优先连接：验证系统序列号后按设备发放密钥，" +
-                "供「制作模块」的 AI 对话使用。连接一次即可，失败会显示具体原因。",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-        )
-    }
-
-    SettingsItem(
-        iconVector = Icons.Filled.Link,
-        label = "⭐ 连接云端 AI（中转站）",
-        description = "$statusText\n" +
-            "仅「制作模块」对话走中转站；其余 AI 功能默认使用内置模型，无需连接。" +
-            "连接时会校验系统序列号；通过后按设备发放密钥，每月额度独立计算。",
-        content = { _, _ ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    onClick = doConnect,
-                    enabled = !busy,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    if (busy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(
-                        when {
-                            busy -> "连接中…"
-                            state.hasKey -> "重新连接"
-                            else -> "连接服务器"
-                        }
-                    )
-                }
-                resultText?.let { text ->
-                    Text(
-                        text = text,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (resultOk) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        },
-                    )
-                }
-            }
-        },
-    )
 }
 
 @Composable

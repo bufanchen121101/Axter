@@ -23,8 +23,8 @@ import kotlinx.coroutines.withContext
  * - 开启时：先把图片铺满（Crop），再压一层极淡色罩保证文字可读；
  * - 图片在 IO 线程解码一次（produceState 按路径缓存），不阻塞首帧。
  *
- * 挂载位置：AxActivity 内容层的最底部 —— 这样它同时是液态玻璃底栏的采样源，
- * 底栏玻璃能对背景图做真实的折射/模糊。
+ * 挂载位置：AxActivity 内容层的最底部 —— 在页面 Scaffold 之下、底栏覆盖层之下，
+ * 页面底色透明时从这里透出。底栏已改为纯色胶囊，不再对背景图做采样。
  */
 @Composable
 fun AppBackgroundLayer(

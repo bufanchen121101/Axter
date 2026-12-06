@@ -11,6 +11,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.platform.LocalConfiguration
 import frb.axeron.manager.ui.component.BackgroundCropDialog
 import frb.axeron.manager.ui.component.BackgroundImageStore
+import frb.axeron.manager.ui.component.BottomInsetSnackbarHost
 import frb.axeron.manager.ui.theme.BackgroundImageSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -130,9 +131,8 @@ fun AppearanceScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewMode
                 scrollBehavior = scrollBehavior
             )
         },
-        snackbarHost = { SnackbarHost(snackBarHost) }
+        snackbarHost = { BottomInsetSnackbarHost(snackBarHost) }
     ) { paddingValues ->
-
         val isDarkMode = isSystemInDarkTheme()
         val currentColor = hexToColor(settingsViewModel.customPrimaryColorHex)
 
@@ -370,18 +370,16 @@ fun AppearanceScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewMode
                 }
             )
 
-            // —— 液态玻璃（Liquid Glass）——
-            // 开启后：底部导航栏呈现真正的液态玻璃质感
-            // （AGSL RuntimeShader 实时折射 / 色散 / 边缘光，需要 Android 13+）。
-            // 注意：本节「底栏玻璃」与「按压反馈」均只在 Android 13 (API 33) 及以上
-            // 有完整效果；低版本自动降级为基础半透明外观。
+            // —— 底边栏美化 ——
+            // 开启后：底部导航栏换成悬浮胶囊样式 —— 圆角胶囊容器 + 实心色块选中项 + 纯白图标，
+            // 选中胶囊在两个图标之间弹簧式滑动，按下时轻微放大回弹。
+            // 关闭后：回到原来的 Material 底栏。
+            // 【1.5.0】已移除液态玻璃（无背板采样 / 折射 / 模糊 / 高光），因此不再有 Android 13+ 的限制，
+            // 所有版本表现一致（原处理旧机型降级的说明已无意义，故不再展示）。
             SettingsItem(
                 iconVector = Icons.Filled.BlurOn,
                 label = stringResource(R.string.liquid_glass_title),
-                // 对照 iOS 26「Liquid Glass」：半透明 + 背景折射 + 边缘高光 + 色散。
-                // API 33 以下不支持 RuntimeShader，只有半透明底色，故在此显式说明。
-                description = stringResource(R.string.liquid_glass_desc) +
-                    "\n" + stringResource(R.string.liquid_glass_requires_13),
+                description = stringResource(R.string.liquid_glass_desc),
                 checked = glassEnabled,
                 onSwitchChange = {
                     glassEnabled = it

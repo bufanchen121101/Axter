@@ -231,7 +231,8 @@ jobs:
             echo "---- $APK ----"
             "$APKSIGNER" verify --print-certs "$APK"
           done
-      # 防回归：不许把明文密钥打进 APK（密钥经 XOR+十六进制 混淆后应无法用 nvapi- 检索到）。
+      # 【1.5.0】官方免费云端 AI 已移除，构建期不再向 APK 注入任何官方密钥；
+      # 此处只做防回归：产物中不得出现明文 API Key。
       - name: Guard - no plaintext official AI key in APK
         run: |
           for APK in $(find . -path '*/build/outputs/apk/*/release/*.apk'); do
@@ -239,12 +240,6 @@ jobs:
             if unzip -p "$APK" 'classes*.dex' 2>/dev/null | grep -aq 'nvapi-'; then
               echo "::error::APK 中检出明文 API Key（nvapi-），构建失败。"
               exit 1
-            fi
-            if ! unzip -p "$APK" 'classes*.dex' 2>/dev/null | grep -aq 'OFFICIAL_AI_KEY_BLOB'; then
-              echo "::warning::APK 中未找到 OFFICIAL_AI_KEY_BLOB（密钥可能未注入）。"
-            fi
-            if ! unzip -p "$APK" 'classes*.dex' 2>/dev/null | grep -aq 'AXKEY_PASS_BLOB'; then
-              echo "::warning::APK 中未找到 AXKEY_PASS_BLOB（中转站访问密码可能未注入）。"
             fi
             echo "OK: 未检出明文密钥"
           done

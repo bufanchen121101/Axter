@@ -148,8 +148,7 @@ object AIEngineManager : CommandAnalyzer {
         // 仍先做本地规则分析（不拦截/不弹窗），并尝试云端 AI 增强；
         // 但云端失败或未配置时，绝不静默放行 ACTION/INSTALL 强制弹窗场景。
         if (!AIConfigStore.isMicroAnalysisEnabled) {
-            // 【1.4.0 用途分流】GENERAL 默认内置 NVIDIA 直连、用户自定义优先，
-            // 「是否可用」统一由 isCloudConfigured(GENERAL) 判断，不再看官方开关。
+            // 【1.5.0】所有用途只走用户自己填的 API；是否可用统一由 isCloudConfigured 判断。
             val hasAiRoute = AIChatService.isCloudConfigured()
             val forceDialog = ctx.source == CommandAnalyzer.CommandContext.Source.INSTALL ||
                 ctx.source == CommandAnalyzer.CommandContext.Source.ACTION
@@ -239,8 +238,8 @@ object AIEngineManager : CommandAnalyzer {
      */
     suspend fun analyzeViaCloud(cmd: String): AnalyzeResult? = withContext(Dispatchers.IO) {
         try {
-            // 【1.4.1 路由统一】拦截/危险分析属「其他界面」，与对话页同一口径：
-            // 自定义密钥总开关打开 → 用户配置；否则官方默认 AI；官方不可用 → 内置直连。
+            // 【1.5.0】拦截/危险分析与其他界面同一口径：
+            // 只走用户自己填的 API 密钥；未配置时直接返回 null（由调用方提示未配置）。
             val route = AIChatService.resolveRoute()
             val endpoint = route.endpoint
             val apiKey = route.apiKey
@@ -249,7 +248,7 @@ object AIEngineManager : CommandAnalyzer {
             val temperature = AIConfigStore.cloudTemperature
 
             if (endpoint.isBlank() || apiKey.isBlank() || model.isBlank()) {
-                Log.w(TAG, "AI 路由不可用（内置密钥缺失且未配置自定义 API）")
+                Log.w(TAG, "AI 路由不可用（未配置自定义 API 网址 / Key / 模型）")
                 return@withContext null
             }
 

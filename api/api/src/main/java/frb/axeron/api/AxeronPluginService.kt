@@ -215,12 +215,15 @@ object AxeronPluginService {
             }
             fos.flush()
             this?.close()
-            // 读取「插件兼容选项」标志：开启后安装时跳过 axeronPlugin 校验，兼容 Magisk/KernelSU 模块
+            // 读取「模块兼容选项」标志（默认开启）：开启后安装时跳过 axeronPlugin 校验，
+            // 兼容结构相似的 Magisk/KernelSU 模块
             val pluginCompat = application.getSharedPreferences("plugin_settings", Context.MODE_PRIVATE)
-                .getBoolean("plugin_compat", false)
+                .getBoolean("plugin_compat", true)
             val compatFlag = if (pluginCompat) "true" else "false"
             val backupFlag = if (installer.backupInstall) "true" else "false"
-            val runtimeFlag = if (installer.runtimeModule) "true" else "false"
+            // 【运行时模块体系已移除】安装目标恒为普通插件目录 axeron/plugins/<id>。
+            // install_plugin 的第 4 个参数仍照旧传 false（脚本侧兼容，不删参数）。
+            val runtimeFlag = "false"
             // 【加固】用绝对路径 source functions.sh，并带一道自检：
             //   - 旧写法 `. functions.sh` 依赖 cwd/PATH 解析，且 overlay 一旦把该
             //     脚本掏空，install_plugin 就会「函数不存在」，shell 直接退出码 2；

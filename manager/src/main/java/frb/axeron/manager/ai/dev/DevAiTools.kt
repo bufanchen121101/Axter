@@ -20,8 +20,8 @@ import java.util.concurrent.TimeUnit
  *   2. 无法查看工程内已有文件（上下文是固定预算自动拼的，看不到别的文件）；
  *   3. 无法运行工程内脚本、无法联网查资料。
  *
- * 用**文本工具块**补齐（不用 function calling：官方免费模型那条路会把 system 截到
- * 1200 字符、prompt 截到 6000 字符，塞不下 tools JSON schema）。
+ * 用**文本工具块**补齐（不用 function calling：不是所有上游都稳定支持 tools JSON schema，
+ * 文本块对任意 OpenAI 兼容接口都能用）。
  *
  * 协议（块外可正常解释，块内不要出现 `>>>`）：
  * ```

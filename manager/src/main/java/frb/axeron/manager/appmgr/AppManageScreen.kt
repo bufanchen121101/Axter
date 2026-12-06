@@ -1,6 +1,8 @@
 package frb.axeron.manager.appmgr
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -32,6 +35,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import frb.axeron.manager.ui.component.ElevatedCard
+import frb.axeron.manager.ui.component.BottomInsetSnackbarHost
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -124,7 +128,7 @@ fun AppManageScreen(
     }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = { BottomInsetSnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -258,6 +262,8 @@ fun AppManageScreen(
 @Composable
 private fun PrivilegeBanner(privilege: AppManageViewModel.PrivilegeSnapshot) {
     val level = when {
+        // 【Root 接入】已获 root 时优先显示 Root 档：软件管理的实际执行身份是 uid 0。
+        privilege.hasRoot -> AppManagePrivilegeLevel.ROOT
         privilege.hasDo -> AppManagePrivilegeLevel.DO
         privilege.hasPo -> AppManagePrivilegeLevel.PO
         privilege.hasDp -> AppManagePrivilegeLevel.DP
@@ -265,6 +271,7 @@ private fun PrivilegeBanner(privilege: AppManageViewModel.PrivilegeSnapshot) {
         else -> AppManagePrivilegeLevel.NONE
     }
     val text = when (level) {
+        AppManagePrivilegeLevel.ROOT -> "当前权限：Root(uid 0) — 全部管理功能可用"
         AppManagePrivilegeLevel.DO -> "当前权限：设备所有者（DO）— 全部管理功能可用"
         AppManagePrivilegeLevel.PO -> "当前权限：资料所有者（PO）— 全部管理功能可用"
         AppManagePrivilegeLevel.DP -> "当前权限：DP Role — 挂起/卸载/禁用等可用"
@@ -272,6 +279,7 @@ private fun PrivilegeBanner(privilege: AppManageViewModel.PrivilegeSnapshot) {
         AppManagePrivilegeLevel.NONE -> "当前无高级权限，请先激活 DO / PO / DP / Shizuku"
     }
     val color = when (level) {
+        AppManagePrivilegeLevel.ROOT,
         AppManagePrivilegeLevel.DO,
         AppManagePrivilegeLevel.PO,
         AppManagePrivilegeLevel.DP -> MaterialTheme.colorScheme.primaryContainer
@@ -352,64 +360,38 @@ private fun AppManageDetailDialog(
     onDismiss: () -> Unit,
     onAction: (AppManageAction) -> Unit,
 ) {
+    // 【v1.5.0 修复 · 点击动作时「黑一下」】
+    // 旧实现：点击动作会再弹**第二个** AlertDialog 做二次确认。
+    // Compose 的每个 AlertDialog 都是独立的系统对话框窗口，弹/收各带一层黑色遮罩
+    // 与窗口动画；深色主题下就是用户看到的「屏幕突然黑一下」。
+    // 现在改为**始终只保留一个对话框窗口**，确认步骤在同一个窗口内切换内容：
+    //   动作列表 → 确认文案 →（确认后执行）。
     var pending by rememberSaveable { mutableStateOf<AppManageAction?>(null) }
+    val confirming = pending != null
 
     AlertDialog(
-        onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(app.label) },
-        text = {
-            Column {
-                Text(
-                    text = app.packageName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Spacer(Modifier.height(12.dp))
-                AppManageAction.entries
-                    .filter { it != AppManageAction.RESTORE }
-                    .forEach { action ->
-                        val plan = AppManageRouter.plan(
-                            action = action,
-                            pkg = app.packageName,
-                            hasDo = privilege.hasDo,
-                            hasDp = privilege.hasDp,
-                            hasShell = privilege.hasShell,
-                            hasPo = privilege.hasPo,
-                        )
-                        ActionRow(
-                            action = action,
-                            plan = plan,
-                            enabled = plan.available && !busy,
-                            onClick = { pending = action },
-                        )
-                    }
-                Spacer(Modifier.height(8.dp))
-                ActionRow(
-                    action = AppManageAction.RESTORE,
-                    plan = AppManageRouter.plan(
-                        action = AppManageAction.RESTORE,
-                        pkg = app.packageName,
-                        hasDo = privilege.hasDo,
-                        hasDp = privilege.hasDp,
-                        hasShell = privilege.hasShell,
-                        hasPo = privilege.hasPo,
-                    ),
-                    enabled = !busy,
-                    onClick = { pending = AppManageAction.RESTORE },
-                )
+        onDismissRequest = {
+            if (!busy) {
+                if (confirming) {
+                    // 确认态按返回/点外部：退回动作列表，不关闭整个面板。
+                    pending = null
+                } else {
+                    onDismiss()
+                }
             }
         },
-        confirmButton = {
-            TextButton(onClick = onDismiss, enabled = !busy) { Text("关闭") }
+        title = {
+            Text(
+                if (confirming) {
+                    "确认${AppManageRouter.actionLabel(pending!!)}？"
+                } else {
+                    app.label
+                }
+            )
         },
-    )
-
-    // 危险操作二次确认
-    pending?.let { action ->
-        AlertDialog(
-            onDismissRequest = { pending = null },
-            title = { Text("确认${AppManageRouter.actionLabel(action)}？") },
-            text = {
+        text = {
+            if (confirming) {
+                val action = pending!!
                 Text(
                     when (action) {
                         AppManageAction.FORCE_UNINSTALL -> "将强制卸载「${app.label}」。卸载系统应用可能导致设备异常（变砖），请确认。"
@@ -417,18 +399,80 @@ private fun AppManageDetailDialog(
                         else -> "将对「${app.label}」执行「${AppManageRouter.actionLabel(action)}」。"
                     }
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    pending = null
-                    onAction(action)
-                }) { Text("确认") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pending = null }) { Text("取消") }
-            },
-        )
-    }
+            } else {
+                Column(
+                    // 【需求 2】动作不再是大行裸露，而是一个动作一张卡片；
+                    // 动作多时整块区域可滚动，避免 AlertDialog 被撑出屏幕。
+                    modifier = Modifier
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = app.packageName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    AppManageAction.entries
+                        .filter { it != AppManageAction.RESTORE }
+                        .forEach { action ->
+                            val plan = AppManageRouter.plan(
+                                action = action,
+                                pkg = app.packageName,
+                                hasDo = privilege.hasDo,
+                                hasDp = privilege.hasDp,
+                                hasShell = privilege.hasShell,
+                                hasPo = privilege.hasPo,
+                                // 【需求 4】有 root 时软件管理优先走 root（uid 0）。
+                                hasRoot = privilege.hasRoot,
+                            )
+                            ActionRow(
+                                action = action,
+                                plan = plan,
+                                enabled = plan.available && !busy,
+                                onClick = { pending = action },
+                            )
+                        }
+                    Spacer(Modifier.height(8.dp))
+                    ActionRow(
+                        action = AppManageAction.RESTORE,
+                        plan = AppManageRouter.plan(
+                            action = AppManageAction.RESTORE,
+                            pkg = app.packageName,
+                            hasDo = privilege.hasDo,
+                            hasDp = privilege.hasDp,
+                            hasShell = privilege.hasShell,
+                            hasPo = privilege.hasPo,
+                            hasRoot = privilege.hasRoot,
+                        ),
+                        enabled = !busy,
+                        onClick = { pending = AppManageAction.RESTORE },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            if (confirming) {
+                TextButton(
+                    enabled = !busy,
+                    onClick = {
+                        val action = pending
+                        pending = null
+                        if (action != null) onAction(action)
+                    }
+                ) { Text("确认") }
+            } else {
+                TextButton(onClick = onDismiss, enabled = !busy) { Text("关闭") }
+            }
+        },
+        dismissButton = if (confirming) {
+            {
+                TextButton(onClick = { pending = null }, enabled = !busy) { Text("取消") }
+            }
+        } else {
+            null
+        },
+    )
 }
 
 /** 单行管理动作。 */
@@ -448,13 +492,28 @@ private fun ActionRow(
         AppManageAction.BLOCK_NETWORK -> Icons.Filled.Security
         AppManageAction.RESTORE -> Icons.Filled.CheckCircle
     }
-    Row(
+    // 【需求 2】每个动作是一张独立卡片（不再是大行平铺）；
+    // 危险动作（强制卸载 / 清数据）用错误色底衬托，可点性仍由 enabled 控制。
+    val danger = action == AppManageAction.FORCE_UNINSTALL || action == AppManageAction.CLEAR_DATA
+    ElevatedCard(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(enabled = enabled) { onClick() }
-            .padding(vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(vertical = 4.dp),
+        colors = if (danger) {
+            CardDefaults.elevatedCardColors(
+                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f),
+            )
+        } else {
+            CardDefaults.elevatedCardColors()
+        },
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = enabled) { onClick() }
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
@@ -477,6 +536,7 @@ private fun ActionRow(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            }
         }
     }
 }

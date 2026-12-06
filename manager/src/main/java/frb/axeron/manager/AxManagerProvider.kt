@@ -4,6 +4,7 @@ import android.os.Build
 import android.os.Bundle
 import androidx.core.os.bundleOf
 import frb.axeron.api.Axeron
+import frb.axeron.api.core.AxeronSettings
 import frb.axeron.ktx.workerHandler
 import frb.axeron.provider.AxeronProvider
 import frb.axeron.server.util.Logger
@@ -126,6 +127,26 @@ class AxManagerProvider : AxeronProvider() {
             emptyList()
         } else {
             argsStr.split(',')
+        }
+
+        // 【主页 DO 闸门】模块通道开关（默认关闭）。
+        // 只拦这一条：模块脚本经 `content call --method execDpm` 借 Axter 的 DO 身份。
+        // 软件自身的授权 / 挂起 / 隐藏等操作走 DeviceOwnerPrivilege.execute 直调，不受影响。
+        // 读失败时按「放行」处理，避免开关异常导致整条模块通道不可用。
+        val doAllowed = runCatching { AxeronSettings.getModuleDoEnabled() }.getOrDefault(true)
+        if (!doAllowed) {
+            val denied = "Error: Device Owner access for modules is disabled. " +
+                    "Switch on the DO button on Axter's home page first."
+            return Bundle().apply {
+                putInt(EXTRA_CODE, 6)
+                putString(
+                    EXTRA_OUTPUT,
+                    android.util.Base64.encodeToString(
+                        denied.toByteArray(Charsets.UTF_8),
+                        android.util.Base64.NO_WRAP
+                    )
+                )
+            }
         }
 
         val (code, output) = try {

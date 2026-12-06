@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">AxManagerD</string>
+    <string name="app_name">Axter</string>
     <string name="home_running">Running</string>
     <string name="notification_warn_miui">MIUI users may need to switch notification style to \"Android\" from \"Notification\" - \"Notification shade\" in system settings.</string>
     <string name="notification_warn_miui_2">Otherwise, you may not able to enter paring code from the notification.</string>
@@ -29,17 +29,17 @@
     <string name="enable_developer_mode">Enable Developer Mode</string>
     <string name="enable_developer_mode_msg">Show hidden settings and debug info relevant only for developers.</string>
     <!-- Plugin compatibility -->
-    <string name="plugin_compat">Plugin Compatibility</string>
-    <string name="plugin_compat_desc">Analyze and recognize Magisk / KernelSU modules that share a similar structure but do not declare an axeronPlugin field, and install them as compatible plugins.</string>
+    <string name="plugin_compat">Module Compatibility</string>
+    <string name="plugin_compat_desc">Analyze and recognize Magisk / KernelSU modules that share a similar structure but do not declare an axeronPlugin field, and install them as compatible modules.</string>
     <string name="install_default">Default install</string>
     <string name="install_backup">Backup install</string>
     <string name="install_backup_desc">Install to a separate backup directory and snapshot the original state so changes can be rolled back on uninstall.</string>
     <string name="export_running_log">Export running logs</string>
-    <string name="export_running_log_desc">Copy all AxManagerD running logs under axeron/logs/ to the Download folder.</string>
+    <string name="export_running_log_desc">Copy all Axter running logs under axeron/logs/ to the Download folder.</string>
     <string name="export_running_log_empty">No running logs to export</string>
     <!-- Runtime log (in-app log capture entry) -->
     <string name="runtime_log">Runtime log</string>
-    <string name="runtime_log_desc">View, copy and export AxManagerD runtime logs (install / privilege routing / env injection).</string>
+    <string name="runtime_log_desc">View, copy and export Axter runtime logs (install / privilege routing / env injection).</string>
     <string name="runtime_log_refresh">Refresh</string>
     <string name="runtime_log_copy">Copy all</string>
     <string name="runtime_log_clear">Clear</string>
@@ -50,7 +50,7 @@
     <string name="runtime_log_copied">Log copied to clipboard</string>
     <string name="runtime_log_cleared">Log cleared</string>
     <string name="runtime_log_failed">Export failed</string>
-    <string name="runtime_log_empty">No log yet. Reproduce the problem, then tap Refresh.</string>
+    <string name="runtime_log_empty">No log yet.</string>
     <string name="runtime_log_path">File: %1$s</string>
     <string name="web_ui_configuration">WebUI Configuration</string>
     <string name="add_web_ui_shortcut">Add WebUI Shortcut</string>
@@ -64,7 +64,7 @@
     <string name="plugin_update_json_empty">Empty</string>
     <string name="ignite">Ignite</string>
     <string name="what_is_ignite">What Is Ignite?</string>
-    <string name="what_is_ignite_msg"><![CDATA[Ignite was a replace method of reboot in AxManagerD, you can ignite on Home > Reignite]]></string>
+    <string name="what_is_ignite_msg"><![CDATA[Ignite was a replace method of reboot in Axter, you can ignite on Home > Reignite]]></string>
     <string name="understand">I Understand</string>
     <string name="re_ignite_now">Re-ignite now</string>
     <string name="install">Install</string>
@@ -82,7 +82,7 @@
     <string name="ask_uninstall_plugin">Uninstall Plugin?</string>
     <string name="rollback_uninstall">Uninstall with Rollback</string>
     <string name="uninstall_rollback_no_log">No captured command log found for this plugin, cannot generate rollback script.</string>
-    <string name="uninstall_rollback_no_ai">Cloud AI is not configured, cannot generate rollback script. Uninstall directly?</string>
+    <string name="uninstall_rollback_no_ai">API key is not configured, cannot generate rollback script. Uninstall directly?</string>
     <string name="uninstall_rollback_generating">Generating rollback script…</string>
     <string name="cancel">Cancel</string>
     <string name="uninstall_plugin_confirmation">Are you sure you want to uninstall plugin %s?</string>
@@ -102,14 +102,14 @@
     <string name="connect_tcp_debugging">Connect to TCP</string>
     <string name="stop_tcp_debugging">Stop TCP</string>
     <string name="enable_wireless_debugging">Enable Wireless Debugging</string>
-    <string name="enable_wireless_debugging_msg">Please enable \"Wireless debugging\" in \"Developer options\". \"Wireless debugging\" is automatically disabled when network changes.\n\nNote, do not disable \"Developer options\" or \"USB debugging\", or AxManagerD will be stopped.</string>
+    <string name="enable_wireless_debugging_msg">Please enable \"Wireless debugging\" in \"Developer options\". \"Wireless debugging\" is automatically disabled when network changes.\n\nNote, do not disable \"Developer options\" or \"USB debugging\", or Axter will be stopped.</string>
     <string name="open_developer_opt">Developer</string>
     <string name="step_by_step">Step-by-Step</string>
     <string name="instruction">Instruction</string>
     <string name="enable_notification">Enable Notification</string>
     <string name="start_pairing">Start Pairing</string>
     <string name="activate_by_root">Start (for rooted devices)</string>
-    <string name="activate_by_root_msg"><![CDATA[In addition, AxManagerD can be started automatically on boot. If not, please check if your system or third-party tools have restricted AxManagerD.<br>You can refer to %s.]]></string>
+    <string name="activate_by_root_msg"><![CDATA[In addition, Axter can be started automatically on boot. If not, please check if your system or third-party tools have restricted Axter.<br>You can refer to %s.]]></string>
     <string name="adb_tcp_not_ready">ADB TCP not ready on port %d</string>
     <string name="adb_tcp_stopped">Stop ADB TCP Success</string>
     <string name="failed_to_stop_adb_tcp">Failed to stop ADB TCP</string>
@@ -152,9 +152,9 @@
     <string name="idle">Idle</string>
     <string name="support_me">Support Me</string>
     <string name="not_available_yet">Not available yet</string>
-    <string name="support_me_msg">AxManagerD is completely free and open-source. If you find it useful, please follow the project and consider giving it a star on GitHub.</string>
-    <string name="learn_more">Learn AxManagerD</string>
-    <string name="learn_more_msg">Learn how to use AxManagerD and how to make a plugin</string>
+    <string name="support_me_msg">Axter is completely free and open-source. If you find it useful, please follow the project and consider giving it a star on GitHub.</string>
+    <string name="learn_more">Learn Axter</string>
+    <string name="learn_more_msg">Learn how to use Axter and how to make a plugin</string>
     <string name="updating">Updating…</string>
     <string name="server_updating_version" formatted="false"><![CDATA[Updating: %d > %d]]></string>
     <string name="version_pid" formatted="false">Version: %d | Pid: %d</string>
@@ -163,7 +163,7 @@
     <string name="home_need_fix">Need extra step</string>
     <string name="home_need_fix_msg">Click to see how to fix</string>
     <string name="home_not_running">Need to Activate</string>
-    <string name="home_not_running_msg">Click to activating AxManagerD</string>
+    <string name="home_not_running_msg">Click to activating Axter</string>
     <!-- v1.3.1 home layout v4 / v6: status stats, device info section, device owner chip -->
     <string name="home_stats">%1$d Privileges · %2$d Modules</string>
     <string name="home_device_info">Device Info</string>
@@ -199,9 +199,9 @@
     <string name="privilege_confirm_generic">This will run “%2$s” on %1$s. Continue?</string>
     <string name="quick_shell">QuickShell</string>
     <string name="quick_terminal_title">Quick Terminal</string>
-    <string name="activate_service_not_ready">Axeron service is not ready yet (not redirected). Try again, or check log tag AxManagerBinder.</string>
+    <string name="activate_service_not_ready">Axeron service is not ready yet (not redirected). Try again, or check log tag AxterBinder.</string>
     <string name="quick_shell_short">QShell</string>
-    <string name="quick_shell_not_supported">Please activate AxManagerD first</string>
+    <string name="quick_shell_not_supported">Please activate Axter first</string>
     <string name="save">Save</string>
     <string name="exec">Exec</string>
     <string name="send">Send</string>
@@ -221,26 +221,29 @@
     <string name="axeron_permission">AX-Permission Intercept</string>
     <string name="axeron_permission_desc">Intercept permission manager built on Shizuku-API using Ax-Environment</string>
     <string name="tcp_mode">TCP Mode</string>
-    <string name="tcp_mode_desc">Allows AxManagerD to restart without Wi-Fi (AxManagerD must have started once since reboot)</string>
+    <string name="tcp_mode_desc">Allows Axter to restart without Wi-Fi (Axter must have started once since reboot)</string>
     <string name="invalid_port">Port must be between 1024 and 65535</string>
     <string name="reactive_to_apply">Re-Activate to apply changes</string>
     <string name="active_on_boot">Activate on Boot</string>
+    <string name="boot_start_root_switch">Root Boot Autostart</string>
+    <string name="boot_start_root_desc">Start the Axeron server as root after boot, and bring up installed modules with it.</string>
+    <string name="boot_start_root_no_root">No root detected yet. Grant root to Axter first, then this switch becomes available.</string>
     <string name="failed_to_start">Failed to start</string>
     <string name="activate_success">Activate Successfully</string>
     <string name="please_wait">Please wait…</string>
     <string name="view_command_message">`%s`\n\nThere are some other considerations, please confirm that you have read the help first.</string>
     <string name="activate_by_computer">Start by connecting to a computer</string>
-    <string name="activate_by_computer_desc">For devices without root, you need to use adb to start AxManagerD (requires computer connection). This process needs to be repeated every time the device restarted.</string>
+    <string name="activate_by_computer_desc">For devices without root, you need to use adb to start Axter (requires computer connection). This process needs to be repeated every time the device restarted.</string>
     <string name="activate_by_wireless">Start via Wireless Debugging</string>
-    <string name="activate_by_wireless_desc">On Android 11 or above, you can enable Wireless debugging and start AxManagerD directly from your device, without connecting to a computer.\n\nPlease view step-by-step guide first.</string>
+    <string name="activate_by_wireless_desc">On Android 11 or above, you can enable Wireless debugging and start Axter directly from your device, without connecting to a computer.\n\nPlease view step-by-step guide first.</string>
     <string name="view_command">View Command</string>
     <string name="share_command">Share Command</string>
-    <string name="active_on_boot_desc">Auto activate AxManagerD on boot (Root / ADB on Android 11+ (Experimental))</string>
+    <string name="active_on_boot_desc">Auto activate Axter on boot (Root / ADB on Android 11+ (Experimental))</string>
     <string name="ignite_when_relog">Relog to Ignite</string>
-    <string name="ignite_when_relog_desc">When you relog AxManagerD will Re-Ignite</string>
-    <string name="reset_path">Reset AxManagerD</string>
+    <string name="ignite_when_relog_desc">When you relog Axter will Re-Ignite</string>
+    <string name="reset_path">Reset Axter</string>
     <string name="reset_path_desc">This action will disable and remove all of your plugins</string>
-    <string name="ask_reset_path">Reset AxManagerD Now?</string>
+    <string name="ask_reset_path">Reset Axter Now?</string>
     <string name="ask_reset_path_desc">This action will disable and remove all of your plugins\n\nat %s</string>
     <string name="reset">Reset</string>
     <string name="settings_editor">Settings Editor</string>
@@ -270,11 +273,11 @@
 
     <!-- Device Owner / Dhizuku activation -->
     <string name="activate_permission_group">Activation Method</string>
-    <string name="activate_permission_group_desc">Choose how you want to grant AxManagerD system-level permissions. Each method provides different capabilities.</string>
+    <string name="activate_permission_group_desc">Choose how you want to grant Axter system-level permissions. Each method provides different capabilities.</string>
 
     <!-- ===== 三段式分区标题（授权 / 激活） ===== -->
     <string name="section_title_authorization">Authorization</string>
-    <string name="section_desc_authorization">Grant system-level permissions to AxManagerD. Each item below is an independent authorization that can be granted or revoked separately.</string>
+    <string name="section_desc_authorization">Get more permissions for Axter</string>
     <string name="section_title_activation">Activation</string>
     <string name="section_desc_activation">Start the Axeron service. Pick any one of the methods below — they all lead to a running service.</string>
 
@@ -313,7 +316,7 @@
     <string name="shizuku_revoke">Revoke Shizuku Permission</string>
     <string name="shizuku_not_running">Shizuku is not running. Please start Shizuku first.</string>
     <string name="dhizuku_section">Dhizuku / Device Owner</string>
-    <string name="dhizuku_section_desc">Activate Device Owner to let AxManagerD (and its modules) run with system-level capabilities without root.</string>
+    <string name="dhizuku_section_desc">Activate Device Owner to let Axter (and its modules) run with system-level capabilities without root.</string>
     <string name="dhizuku_grant">Request Dhizuku Authorization</string>
     <string name="dhizuku_granted">Dhizuku Authorized</string>
     <string name="dhizuku_not_granted">Dhizuku Not Authorized</string>
@@ -326,7 +329,7 @@
     <string name="device_owner_inactive">Device Owner Inactive</string>
     <string name="device_owner_revoke">Revoke Device Owner</string>
     <string name="device_owner_revoke_confirm">Revoke Device Owner permission?</string>
-    <string name="device_owner_revoke_desc">This will revoke the Device Owner / Profile Owner permission that AxManagerD obtained via command. System-level capabilities will be disabled afterwards.</string>
+    <string name="device_owner_revoke_desc">This will revoke the Device Owner / Profile Owner permission that Axter obtained via command. System-level capabilities will be disabled afterwards.</string>
     <string name="device_owner_revoked">Device Owner permission revoked</string>
     <string name="device_owner_revoke_failed">Revoke failed (may not need revoking, or permission denied)</string>
     <string name="profile_owner_active">Profile Owner Active</string>
@@ -346,10 +349,10 @@
     <string name="other_permission_config">Other Permission Config</string>
     <!-- Keep Alive -->
     <string name="keep_alive">Background Keep-Alive</string>
-    <string name="keep_alive_desc">Keep AxManagerD running in background via a foreground service (START_STICKY). This is a regular keep-alive method that works WITHOUT Device Owner / Dhizuku / root.</string>
-    <string name="keep_alive_title">AxManagerD is running</string>
+    <string name="keep_alive_desc">Keep Axter running in background via a foreground service (START_STICKY). This is a regular keep-alive method that works WITHOUT Device Owner / Dhizuku / root.</string>
+    <string name="keep_alive_title">Axter is running</string>
     <string name="keep_alive_channel">Keep-Alive</string>
-    <string name="keep_alive_channel_desc">Keeps AxManagerD alive in background</string>
+    <string name="keep_alive_channel_desc">Keeps Axter alive in background</string>
     <!-- 【v1.3.1】"Stop" action shown when the keep-alive notification is expanded. -->
     <string name="keep_alive_action_stop">Stop</string>
     <!-- Module process keep-alive: removed（功能已按需求移除） -->
@@ -357,7 +360,7 @@
          it now controls the keep-alive notification (and the "Stop" action inside it). -->
     <string name="do_keep_alive">Keep-Alive Notification</string>
     <string name="do_keep_alive_desc">Shows a persistent keep-alive notification in the status bar. Expand it with the arrow to reveal a "Stop" action, which ends keep-alive right away — you decide whether it keeps running. Turning this on starts keep-alive and shows the notification immediately.</string>
-    <string name="axmanagerd_modules">AxManagerD 模块</string>
+    <string name="axmanagerd_modules">Axter 模块</string>
     <string name="axmanagerd_modules_desc">此链接内的模块都是经过官方测试的模块</string>
     <!-- Terminal mode -->
     <string name="terminal_mode_shell">Shell Terminal</string>
@@ -667,7 +670,7 @@
     <string name="log_service_title">LSPatch is monitoring logs</string>
     <string name="log_service_text">Collecting framework and patched-app logs</string>
     <string name="dhizuku_request_permission_title">Grant Device Owner permission to "%s"?</string>
-    <string name="dhizuku_request_permission_desc">This app can perform Device Owner (Dhizuku-compatible) operations through AxManagerD. Only authorize trusted apps.</string>
+    <string name="dhizuku_request_permission_desc">This app can perform Device Owner (Dhizuku-compatible) operations through Axter. Only authorize trusted apps.</string>
     <string name="dhizuku_allow">Allow</string>
     <string name="dhizuku_deny">Deny</string>
     <string name="dhizuku_permission_manage">Manage Device Owner Authorizations</string>
@@ -683,20 +686,33 @@
     <string name="device_owner_removing">Removing…</string>
     <string name="device_owner_removed">Device Owner removed. The app is now running with normal privileges.</string>
     <string name="device_owner_remove_failed">Removal failed: %s. You may try the fallback command below.</string>
-    <string name="device_owner_remove_confirm_message">This will revoke the Device Owner privilege of AxManagerD. Some advanced features may stop working until it is activated again. Continue?</string>
+    <string name="device_owner_remove_confirm_message">This will revoke the Device Owner privilege of Axter. Some advanced features may stop working until it is activated again. Continue?</string>
     <string name="device_owner_fallback_show">Show fallback command</string>
     <string name="device_owner_fallback_hide">Hide fallback command</string>
-    <string name="device_owner_remove_fallback_desc">If the in-app removal does not work on your device, run the following command from an adb shell, then restart AxManagerD to refresh the status.</string>
+    <string name="device_owner_remove_fallback_desc">If the in-app removal does not work on your device, run the following command from an adb shell, then restart Axter to refresh the status.</string>
     <string name="device_owner_remove_fallback_command">adb shell dpm remove-active-admin %s/%s</string>
     <string name="device_owner_remove_command">Fallback command</string>
     <!-- Device Owner 增强激活（用设备所有者替代 ADB 激活） -->
     <string name="activate_by_owner">Activate via Device Owner</string>
-    <string name="activate_by_owner_desc">Make AxManagerD the Device Owner and let it switch ADB on by itself, then reconnect through 127.0.0.1. This replaces the ADB computer activation and only needs to be set up once.</string>
-    <string name="owner_activate_prereq_title">Step 1 · Make AxManagerD the Device Owner</string>
+    <string name="activate_by_owner_desc">Make Axter the Device Owner and let it switch ADB on by itself, then reconnect through 127.0.0.1. This replaces the ADB computer activation and only needs to be set up once.</string>
+    <string name="owner_activate_prereq_title">Step 1 · Make Axter the Device Owner</string>
     <string name="owner_activate_prereq_desc">Run this command once from a computer (or an existing shell):</string>
     <string name="owner_activate_adb_title">Step 2 · Switch ADB on and connect</string>
-    <string name="owner_activate_adb_desc">AxManagerD uses Device Owner privileges to enable ADB (and wireless debugging), reboot adbd into TCP mode, then connects to 127.0.0.1 to obtain a shell.</string>
-    <string name="owner_activate_start">Enable ADB and Activate</string>
+    <string name="owner_activate_adb_desc">Axter uses Device Owner privileges to enable ADB (and wireless debugging), reboot adbd into TCP mode, then connects to 127.0.0.1 to obtain a shell.</string>
+    <string name="owner_activate_start">Activate</string>
+    <!-- [v2.0.0 root support] Root card in the authorization section -->
+    <string name="root_permission_title">Root</string>
+    <string name="root_permission_desc">Detects the root manager on this device (Magisk / KernelSU / APatch) and requests superuser access.</string>
+    <string name="root_state_granted">Granted</string>
+    <string name="root_state_denied">Root found, not granted</string>
+    <string name="root_state_none">No root detected</string>
+    <string name="root_manager_label">Manager</string>
+    <string name="root_version_label">Version</string>
+    <string name="root_request">Request root access</string>
+    <string name="root_recheck">Re-check</string>
+    <string name="root_no_root_msg">No root detected on this device. Install Magisk / KernelSU / APatch first.</string>
+    <string name="root_denied_msg">Root access was denied or not granted.</string>
+    <string name="root_granted_msg">Root access granted.</string>
     <string name="owner_activate_running">Enabling ADB…</string>
     <string name="owner_activate_need_owner">Device Owner is required. Finish step 1 first.</string>
     <string name="owner_activate_ready">Device Owner detected. Ready to activate.</string>
@@ -706,7 +722,7 @@
     <string name="owner_activate_tcp_port">ADB TCP port: %d</string>
 
     <string name="liquid_glass_title">Bottom bar style</string>
-    <string name="liquid_glass_desc"></string>
+    <string name="liquid_glass_desc">Shows the bottom bar as a floating capsule: rounded pill container, solid highlight pill and white icons. Turn off for the classic bar.</string>
     <string name="liquid_glass_requires_13"></string>
     <string name="liquid_glass_press_title">Liquid press effect</string>
     <string name="liquid_glass_press_desc">Bulge and glow slightly when a glass element is pressed.</string>
@@ -731,18 +747,18 @@
     <string name="lockscreen_org_save">Apply</string>
     <!-- 开机自动启动（无线调试预热，v1.6.1） -->
     <string name="boot_start_switch">Device Owner Auto Start</string>
-    <string name="boot_start_switch_desc">Creates a fixed ADB port and remembers it. After a reboot the Device Owner keeps wireless debugging on, so just open AxManagerD and tap Activate to reconnect on that port — no mDNS search needed. A Device Owner privilege is required.</string>
+    <string name="boot_start_switch_desc">Creates a fixed ADB port and remembers it. After a reboot the Device Owner keeps wireless debugging on, so just open Axter and tap Activate to reconnect on that port — no mDNS search needed. A Device Owner privilege is required.</string>
     <string name="boot_start_channel_name">Boot start</string>
-    <string name="boot_start_channel_desc">Shows progress while AxManagerD restores itself after boot.</string>
-    <string name="boot_start_notification_title">Starting AxManagerD</string>
+    <string name="boot_start_channel_desc">Shows progress while Axter restores itself after boot.</string>
+    <string name="boot_start_notification_title">Starting Axter</string>
     <string name="boot_start_enabling_adb">Enabling ADB…</string>
     <string name="boot_start_discovering_port">Discovering the wireless debugging port…</string>
     <string name="boot_start_connecting">Connecting to 127.0.0.1…</string>
     <string name="boot_start_retrying">Retrying…</string>
-    <string name="boot_start_success">AxManagerD is up.</string>
-    <string name="boot_start_failed">Boot start failed. Tap to open AxManagerD and activate manually.</string>
+    <string name="boot_start_success">Axter is up.</string>
+    <string name="boot_start_failed">Boot start failed. Tap to open Axter and activate manually.</string>
     <string name="boot_start_autostart_title">Allow auto start</string>
-    <string name="boot_start_autostart_desc">Some system skins block boot broadcasts. Open the auto-start list and allow AxManagerD.</string>
+    <string name="boot_start_autostart_desc">Some system skins block boot broadcasts. Open the auto-start list and allow Axter.</string>
     <string name="boot_start_autostart_action">Open auto-start settings</string>
 
 
@@ -760,9 +776,9 @@
     <string name="shizuku_activate_profile_owner">Activate Profile Owner (single user)</string>
     <!-- Activate the service with Shizuku (same idea as Scene's up.sh: run one launch command as Shizuku) -->
     <string name="shizuku_launch_title">Activate via Shizuku</string>
-    <string name="shizuku_launch_desc">Once Shizuku is granted, start the AxManagerD service directly with the Shizuku (shell) identity — no computer, no reboot required.</string>
+    <string name="shizuku_launch_desc">Once Shizuku is granted, start the Axter service directly with the Shizuku (shell) identity — no computer, no reboot required.</string>
     <string name="shizuku_launch_action">Activate with Shizuku</string>
-    <string name="shizuku_launch_copy">Copy command</string>
+    <string name="shizuku_launch_copy">Show command</string>
     <string name="shizuku_launch_ready">Shizuku granted — one tap to activate</string>
     <string name="shizuku_launch_not_ready">Shizuku permission not granted</string>
     <string name="owner_transfer_title">Transfer ownership</string>
@@ -941,4 +957,16 @@
     <string name="cmd_sheet_confirm_body">It writes to the system directly and may not be undoable.</string>
     <string name="cmd_sheet_confirm_ok">Run anyway</string>
     <string name="cmd_sheet_cancel">Cancel</string>
+    <!-- 主页：状态卡统计 / 身份条 / DO 闸门 / 重启（v1.5.0） -->
+    <string name="home_privilege_count">Privileges</string>
+    <string name="home_auth_method">Authorization</string>
+    <string name="home_module_count">Modules</string>
+    <string name="do_gate_on">On</string>
+    <string name="do_gate_off">Off</string>
+    <string name="root_mode_temporary">Temporary</string>
+    <string name="home_reboot">Reboot</string>
+    <string name="home_rebooting">Rebooting…</string>
+    <string name="reboot_confirm_title">Reboot device?</string>
+    <string name="reboot_confirm_body">The device will reboot immediately. Unsaved work will be lost.</string>
+    <string name="root_shell_start_failed">Failed to start the server as root</string>
 </resources>

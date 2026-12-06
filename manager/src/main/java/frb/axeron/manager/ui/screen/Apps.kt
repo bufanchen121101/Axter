@@ -153,7 +153,8 @@ fun AppsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
                     appsViewModel.addedList,
                     key = { it.packageName + it.uid }
                 ) { app ->
-                    ElevatedCard {
+                    // 增删过渡：新增项淡入并推开后续项，删除项淡出并收回空位
+                    ElevatedCard(modifier = Modifier.animateItem()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

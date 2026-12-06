@@ -35,7 +35,16 @@ class PrefsEnumHelper<Type : Enum<Type>>(
 
     fun clearAll(context: Context) {
         cache.clear()
-        getPrefs(context).edit { clear() }
+        // 【修复】原实现是 `edit { clear() }`，会把这个 SharedPreferences **文件**里
+        // 的所有键全部删掉。而文件名默认就是 "settings"，被 block_ / output_ / save_
+        // 等多个前缀共用（见 QuickShell 的用法）—— 清一个分组会连带抹掉别人的开关。
+        // 这里改为只移除本分组（keyPrefix）名下的键。
+        val prefs = getPrefs(context)
+        val keys = prefs.all.keys.filter { it.startsWith(keyPrefix) }
+        if (keys.isEmpty()) return
+        prefs.edit {
+            keys.forEach { remove(it) }
+        }
     }
 
     fun getAll(context: Context): Map<String, *> {

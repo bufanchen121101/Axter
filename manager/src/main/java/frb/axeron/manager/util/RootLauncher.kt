@@ -27,13 +27,9 @@ object RootLauncher {
 
     /** 设备是否真的能拿到 root（`su -c id` 输出含 uid=0）。 */
     fun isRootAvailable(): Boolean = runCatching {
-        val process = ProcessBuilder("su", "-c", "id")
-            .redirectErrorStream(true)
-            .start()
-        val output = process.inputStream.bufferedReader().use { it.readText() }
-        process.waitFor(TIMEOUT_SEC, TimeUnit.SECONDS) &&
-                process.exitValue() == 0 &&
-                output.contains("uid=0")
+        val result = exec("id", TIMEOUT_SEC) ?: return@runCatching false
+        val (output, code) = result
+        code == 0 && output.contains("uid=0")
     }.getOrDefault(false)
 
     /**
@@ -54,28 +50,8 @@ object RootLauncher {
     }
 
     private fun runOnce(command: String): Boolean = runCatching {
-        val process = ProcessBuilder("su", "-c", command)
-            .redirectErrorStream(true)
-            .start()
-        // 必须把输出读干净：su 的 stdout 管道写满后子进程会阻塞，waitFor 会一直等不到。
-        val output = StringBuilder()
-        process.inputStream.bufferedReader().use { reader ->
-            val buffer = CharArray(1024)
-            while (true) {
-                val n = reader.read(buffer)
-                if (n <= 0) break
-                if (output.length < LOG_LIMIT) {
-                    output.append(buffer, 0, minOf(n, LOG_LIMIT - output.length))
-                }
-            }
-        }
-        val finished = process.waitFor(TIMEOUT_SEC, TimeUnit.SECONDS)
-        if (!finished) {
-            process.destroyForcibly()
-            Log.w(TAG, "timeout after ${TIMEOUT_SEC}s")
-            return false
-        }
-        val code = process.exitValue()
+        val result = exec(command, TIMEOUT_SEC) ?: return@runCatching false
+        val (output, code) = result
         if (code != 0) {
             Log.w(TAG, "exit=$code output=${output.take(400)}")
         }
@@ -83,5 +59,53 @@ object RootLauncher {
     }.getOrElse {
         Log.w(TAG, "su 执行失败: ${it.message}")
         false
+    }
+
+    /**
+     * `su -c <command>`：**读流与 waitFor 并行**。
+     *
+     * 旧实现先把 stdout 读到 EOF 再 waitFor：su 尚未授权时（管理器弹窗挂着）既不写数据
+     * 也不退出，`read()` 会永久阻塞 —— 超时判断形同虚设，调用线程被占死。
+     *
+     * @return (输出, 退出码)；`su` 进程无法启动时返回 null
+     */
+    private fun exec(command: String, timeoutSec: Long): Pair<String, Int>? = runCatching {
+        val process = ProcessBuilder("su", "-c", command)
+            .redirectErrorStream(true)
+            .start()
+        val output = StringBuilder()
+
+        val reader = Thread {
+            runCatching {
+                process.inputStream.bufferedReader().use { br ->
+                    val buffer = CharArray(1024)
+                    while (true) {
+                        val n = br.read(buffer)
+                        if (n <= 0) break
+                        synchronized(output) {
+                            if (output.length < LOG_LIMIT) {
+                                output.append(buffer, 0, minOf(n, LOG_LIMIT - output.length))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        reader.isDaemon = true
+        reader.start()
+
+        val finished = process.waitFor(timeoutSec, TimeUnit.SECONDS)
+        if (!finished) {
+            runCatching { process.destroyForcibly() }
+            reader.join(300)
+            Log.w(TAG, "timeout after ${timeoutSec}s")
+            null
+        } else {
+            reader.join(500)
+            synchronized(output) { output.toString() } to process.exitValue()
+        }
+    }.getOrElse {
+        Log.w(TAG, "su 启动失败: ${it.message}")
+        null
     }
 }

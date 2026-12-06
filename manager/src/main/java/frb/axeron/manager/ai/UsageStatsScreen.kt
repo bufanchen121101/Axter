@@ -118,7 +118,10 @@ private fun UsageStatsBody(navigator: DestinationsNavigator) {
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item { DeviceQuotaCard() }
-            item { ApiSplitCard(official = true) }
+            // 【1.5.0】官方聊天链路已移除：官方桶只剩历史数据，有记录才显示。
+            if (AIConfigStore.apiStat(true).calls > 0) {
+                item { ApiSplitCard(official = true) }
+            }
             item { ApiSplitCard(official = false) }
             item { UsageOverviewCard() }
             item { DailyTrendCard() }
@@ -175,7 +178,7 @@ private fun DeviceQuotaCard() {
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = "官方 AI 月度额度",
+                text = "官方识图 · 设备额度",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
@@ -226,7 +229,7 @@ private fun DeviceQuotaCard() {
             )
         } else {
             Text(
-                text = "尚未连接官方 AI。请先在「AI 引擎 → 连接官方 AI（中转站）」完成序列号校验。",
+                text = "尚未取得设备额度：打开本页会自动同步；一直失败请检查网络后重进本页。",
                 style = MaterialTheme.typography.bodySmall,
                 color = scheme.onSurfaceVariant,
             )
@@ -605,7 +608,7 @@ private fun ResetRow(onReset: () -> Unit) {
 @Composable
 private fun UsageFooter() {
     Text(
-        text = "本机 Token 按「字符数 ÷ 4」估算；官方额度由中转站按实际用量计算。",
+        text = "本机 Token 按「字符数 ÷ 4」估算；官方识图额度由中转站按实际用量计算。",
         style = MaterialTheme.typography.labelSmall,
         color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
         modifier = Modifier.padding(horizontal = 6.dp),
@@ -703,7 +706,7 @@ private fun ApiSplitCard(official: Boolean) {
             )
             Spacer(Modifier.width(8.dp))
             Text(
-                text = if (official) "官方默认 API" else "自定义 API",
+                text = if (official) "官方聊天（已下线）" else "自定义 API",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.weight(1f),
@@ -717,7 +720,7 @@ private fun ApiSplitCard(official: Boolean) {
         Spacer(Modifier.height(4.dp))
         Text(
             text = if (official) {
-                "中转站 · 设备序列号密钥（每月额度）"
+                "1.5.0 起官方免费聊天已移除，此处仅保留历史统计"
             } else {
                 "「云端模型配置」里填写的网址 / Key / 模型"
             },

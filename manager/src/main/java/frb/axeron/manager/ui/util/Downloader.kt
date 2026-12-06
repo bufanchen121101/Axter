@@ -10,9 +10,9 @@ import android.net.Uri
 import android.os.Environment
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.core.content.ContextCompat
 import frb.axeron.manager.AxeronApplication.Companion.axeronApp
 import frb.axeron.manager.ui.util.module.LatestVersionInfo
+import frb.axeron.manager.util.registerReceiverNotExportedCompat
 import okhttp3.Request
 import org.json.JSONObject
 
@@ -66,7 +66,7 @@ fun download(
 
 fun checkNewVersion(): LatestVersionInfo {
     // Next version updates
-    val url = "https://api.github.com/repos/bufanchen121101/AxManagerD/releases/latest"
+    val url = "https://api.github.com/repos/bufanchen121101/Axter/releases/latest"
     // default null value if failed
     val defaultValue = LatestVersionInfo()
     runCatching {
@@ -118,29 +118,44 @@ fun DownloadListener(context: Context, onDownloaded: (Uri) -> Unit) {
                     val query = DownloadManager.Query().setFilterById(id)
                     val downloadManager =
                         context?.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-                    val cursor = downloadManager.query(query)
-                    if (cursor.moveToFirst()) {
-                        val status = cursor.getInt(
-                            cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
-                        )
-                        if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                            val uri = cursor.getString(
-                                cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                    // 【修复】原实现拿到 cursor 后既不 use 也不 close，每次下载完成都会
+                    // 泄漏一个 CursorWindow（logcat 里的 "CursorWindow finalized without
+                    // being closed"），多下几次后查询会开始失败（-28 / 窗口耗尽）。
+                    downloadManager.query(query)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val status = cursor.getInt(
+                                cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
                             )
-                            onDownloaded(Uri.parse(uri))
+                            if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                                val uri = cursor.getString(
+                                    cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                                )
+                                onDownloaded(Uri.parse(uri))
+                            }
                         }
                     }
                 }
             }
         }
-        ContextCompat.registerReceiver(
-            context,
+        // 【v1.6.5 修复 · Android 12 点「模块」页必闪退】
+        // 旧写法是直接 ContextCompat.registerReceiver(..., RECEIVER_NOT_EXPORTED)：
+        //   API ≤ 32 上 ContextCompat 用「<包名>.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION」
+        //   这条 signature 权限来模拟「不导出」，注册前会校验它是否已授予；
+        //   本工程清单曾用 tools:node="remove" 把该权限剔除，于是注册时直接抛
+        //     RuntimeException: Permission ... is required by your application
+        //     to receive broadcasts, please add it to your manifest
+        //   而 `PluginList` 组合时就会走到这里 → 一进模块页就崩（OPPO PDCM00/Android12 实测）。
+        // 改用安全封装：优先保持「不导出」语义（依然能收到系统发的下载完成广播，
+        // 且第三方应用无法伪造），万一权限缺失则降级为普通注册，绝不再让界面崩溃。
+        context.registerReceiverNotExportedCompat(
             receiver,
             IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE),
-            ContextCompat.RECEIVER_EXPORTED
+            tag = "Downloader"
         )
         onDispose {
-            context.unregisterReceiver(receiver)
+            // 注册失败（含降级也失败）时 unregisterReceiver 会抛 IllegalArgumentException，
+            // 在 Compose 的 onDispose 中抛出会直接把界面带崩，必须吞掉。
+            runCatching { context.unregisterReceiver(receiver) }
         }
     }
 }

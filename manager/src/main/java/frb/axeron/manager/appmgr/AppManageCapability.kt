@@ -22,6 +22,15 @@ enum class AppManagePrivilegeLevel {
     PO,
     /** 真正的 Device Owner（DO）：能力最全，排名最高。 */
     DO,
+
+    /**
+     * 【Root 接入】已获得 root（uid 0）：能力比 DO 更全（不受 DPM 白名单限制）。
+     *
+     * 为什么放在 DO 之上：root 是**系统级**身份，`pm suspend` / `pm hide` /
+     * 静默卸载系统应用等全部畅通；而 DO 仍受 DevicePolicyManager 的 API 范围约束。
+     * 用户要求「用 root 激活时所有操作都走 root」，因此 root 档一旦可用就优先尝试。
+     */
+    ROOT,
 }
 
 /**

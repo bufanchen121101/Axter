@@ -42,7 +42,6 @@ import androidx.compose.material.icons.outlined.DoNotTouch
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Output
 import androidx.compose.material.icons.outlined.Save
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.CardDefaults
 import frb.axeron.manager.ui.component.LocalBottomBarInset
 import frb.axeron.manager.ui.component.ElevatedCard
@@ -156,45 +155,11 @@ fun QuickShellScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewMode
 
     var showExtraDialog by remember { mutableStateOf(false) }
 
-    // 终端 AI 助手面板开关（右下角 AI 悬浮按钮唤起）
-    var showAiSheet by remember { mutableStateOf(false) }
-
     ExtraSettings(
         showExtraDialog,
         viewModel,
     ) {
         showExtraDialog = false
-    }
-
-    // 终端 AI 助手：只回答 Shell/命令/系统排障/本应用功能类问题
-    if (showAiSheet) {
-        TerminalAiSheet(
-            onDismiss = { showAiSheet = false },
-            onInsertCommand = { cmd ->
-                if (cmd.isNotBlank()) {
-                    viewModel.setCommand(
-                        androidx.compose.ui.text.input.TextFieldValue(
-                            text = cmd,
-                            selection = androidx.compose.ui.text.TextRange(cmd.length),
-                        )
-                    )
-                    showAiSheet = false
-                }
-            },
-            terminalContext = {
-                // 把最近若干行终端输出 + 最近一次命令作为上下文交给 AI，
-                // 用户不必手动复制报错内容。
-                val tail = logs.takeLast(40).joinToString("\n") { it.output }
-                val lastCmd = viewModel.snapshotLastCommand()
-                buildString {
-                    if (lastCmd.isNotBlank()) appendLine("最近执行的命令：$lastCmd")
-                    if (tail.isNotBlank()) {
-                        appendLine("最近的终端输出：")
-                        append(tail.take(3000))
-                    }
-                }.trim()
-            },
-        )
     }
 
 
@@ -233,15 +198,6 @@ fun QuickShellScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewMode
                     }) {
                         Icon(Icons.Default.Save, contentDescription = stringResource(R.string.save))
                     }
-                }
-
-                // 终端 AI 助手（常驻，右下角）
-                FloatingActionButton(
-                    onClick = { showAiSheet = true },
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ) {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = "终端 AI 助手")
                 }
             }
         },

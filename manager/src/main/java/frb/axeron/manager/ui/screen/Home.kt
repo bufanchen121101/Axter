@@ -1,5 +1,7 @@
 package frb.axeron.manager.ui.screen
 
+import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.SystemClock
 import android.widget.Toast
@@ -11,6 +13,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,28 +37,32 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PowerSettingsNew
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Update
 import androidx.compose.material3.CardDefaults
 import frb.axeron.manager.ui.component.LocalBottomBarInset
 import frb.axeron.manager.ui.component.ElevatedCard
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -64,6 +71,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -86,18 +94,22 @@ import frb.axeron.api.Axeron
 import frb.axeron.api.AxeronCommandSession
 import frb.axeron.api.AxeronPluginService
 import frb.axeron.api.core.Starter
+import frb.axeron.api.core.AxeronSettings
 import frb.axeron.manager.BuildConfig
 import frb.axeron.manager.R
+import frb.axeron.manager.ui.AxActivity
 import frb.axeron.manager.ui.component.PowerDialog
 import frb.axeron.manager.ui.component.rememberConfirmDialog
 import frb.axeron.manager.ui.component.rememberLoadingDialog
+import frb.axeron.manager.ui.icon.AxeronIcons
 import frb.axeron.manager.ui.util.checkNewVersion
 import frb.axeron.manager.ui.util.module.LatestVersionInfo
+import frb.axeron.manager.util.PrivilegeRouter
+import frb.axeron.manager.util.RootManager
 import frb.axeron.manager.ui.viewmodel.ActivateViewModel
 import frb.axeron.manager.ui.viewmodel.ViewModelGlobal
 import frb.axeron.shared.AxeronApiConstant.server.VERSION_CODE
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -112,6 +124,35 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
     val activateViewModel = viewModelGlobal.activateViewModel
 
     val isRunning = activateViewModel.activateStatus is ActivateViewModel.ActivateStatus.Running
+
+    // 【主页身份条】当前选择的执行身份（持久化在 AxeronSettings）。
+    var identity by remember { mutableStateOf(PrivilegeRouter.selectedIdentity()) }
+    // 【v1.5.1 · 需求①】待确认的身份切换目标：非 null 时弹确认框。
+    // 只有点「确定」才写入偏好并重启；点「取消」直接丢弃，任何状态都不改。
+    var pendingIdentity by remember { mutableStateOf<PrivilegeRouter.Identity?>(null) }
+    // 「纯 root」= 不经过 ADB/Shizuku（root 直接执行或由 root 拉起 server）。
+    // 此时右下角按钮改为「重启」。
+    val pureRoot = identity == PrivilegeRouter.Identity.ROOT ||
+            identity == PrivilegeRouter.Identity.ROOT_SHELL
+
+    val homeScope = rememberCoroutineScope()
+    val homeContext = LocalContext.current
+    var rebooting by remember { mutableStateOf(false) }
+    val rebootTitle = stringResource(R.string.reboot_confirm_title)
+    val rebootBody = stringResource(R.string.reboot_confirm_body)
+    val rebootOk = stringResource(R.string.home_reboot)
+    val rebootCancel = stringResource(R.string.cmd_sheet_cancel)
+    val rebootDialog = rememberConfirmDialog(
+        onConfirm = {
+            rebooting = true
+            homeScope.launch {
+                // 按当前身份通道执行：root 档走 su，root-shell 档交给 root 拉起的 server
+                runCatching { PrivilegeRouter.exec("reboot") }
+                delay(4000)
+                rebooting = false
+            }
+        }
+    )
 
     Scaffold(
         topBar = {
@@ -194,14 +235,31 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
         },
         floatingActionButton = {
             AnimatedVisibility(visible = isRunning) {
-                FloatingActionButton(
-                    // 悬浮底栏占位：不让「运行指令」入口落进底栏区域被盖住（见 ui/component/BottomBarInset.kt）
-                    modifier = Modifier.padding(bottom = LocalBottomBarInset.current),
-                    onClick = {
-                        navigator.navigate(QuickShellScreenDestination)
+                if (pureRoot) {
+                    // 【纯 root 方案】server 不需要经 ADB/Shizuku 绕一圈，右下角直接给「重启」
+                    FloatingActionButton(
+                        modifier = Modifier.padding(bottom = LocalBottomBarInset.current),
+                        onClick = {
+                            rebootDialog.showConfirm(
+                                title = rebootTitle,
+                                content = rebootBody,
+                                confirm = rebootOk,
+                                dismiss = rebootCancel
+                            )
+                        }
+                    ) {
+                        Icon(Icons.Filled.RestartAlt, null)
                     }
-                ) {
-                    Icon(Icons.Filled.Terminal, null)
+                } else {
+                    FloatingActionButton(
+                        // 悬浮底栏占位：不让「运行指令」入口落进底栏区域被盖住（见 ui/component/BottomBarInset.kt）
+                        modifier = Modifier.padding(bottom = LocalBottomBarInset.current),
+                        onClick = {
+                            navigator.navigate(QuickShellScreenDestination)
+                        }
+                    ) {
+                        Icon(Icons.Filled.Terminal, null)
+                    }
                 }
             }
         }
@@ -219,11 +277,134 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
             StatusCard(
                 activateViewModel = activateViewModel,
                 moduleCount = pluginViewModel.plugins.size,
-                privilegeCount = privilegeViewModel.privilegedCount
-            ) {
-                if (!it) {
+                privilegeCount = privilegeViewModel.privilegedCount,
+                // 【本次需求】运行中卡片右上角箭头：改为进入「激活」页（原来进终端）。
+                // 必须先打下「主动查看」标记：激活页里有一段「服务已在运行就自动
+                // popBackStack()」的逻辑，不标记的话这次进入会立刻被弹回来
+                //（就是用户说的「刚进入两秒就自动退出」）。
+                onOpenShell = {
+                    activateViewModel.markManualOpen()
                     navigator.navigate(ActivateScreenDestination)
+                },
+                onClick = { on ->
+                    if (!on) {
+                        navigator.navigate(ActivateScreenDestination)
+                    }
                 }
+            )
+
+            // 【新增】无标题卡片：左侧身份单选（ADB / root(模式) / root-shell），右侧 DO 闸门按钮
+            // 只有**真的拿到 root** 才显示 root / root-shell 两项。
+            // 不能用 Status.hasRoot：它把「有 su 痕迹但未授权」也算真，
+            // 于是没拿到 root 的设备也会冒出 root(...)。这里只认三种已授权证据：
+            // 本次已确认授权 / 状态为 GRANTED / server 以 root 跑或上次 root 激活成功。
+            val rootGranted = remember(
+                activateViewModel.rootStatus,
+                activateViewModel.isRootActive
+            ) {
+                activateViewModel.isRootActive ||
+                    activateViewModel.rootStatus.isGranted ||
+                    PrivilegeRouter.isRootGranted()
+            }
+
+            // 【v1.5.0 修复 ·「选了 root 却走 DO」】
+            // 旧逻辑只要判定「没有 root」就直接把身份改回 ADB：进程一重启，
+            // requestRootPermission 写在内存里的授权结论就丢了，用户上次选的
+            // root 模式被静默抹掉，软件管理随之退回设备所有者通道。
+            //
+            // 现在：先看设备有没有 root 痕迹（零副作用、不会弹窗），有则真正
+            // 确认一次（已授权时管理器静默放行），确认失败才回落 ADB。
+            LaunchedEffect(rootGranted, identity) {
+                if (rootGranted || identity != PrivilegeRouter.Identity.ROOT) return@LaunchedEffect
+                val granted = withContext(Dispatchers.IO) {
+                    if (!RootManager.probe(homeContext).hasRoot) {
+                        false
+                    } else {
+                        runCatching { activateViewModel.requestRootPermission() }
+                            .getOrNull()?.isGranted == true
+                    }
+                }
+                if (granted) {
+                    activateViewModel.refreshAllStates()
+                } else {
+                    // 【v1.5.1 · 需求①】不再「静默」退回：明确告诉用户为什么变回 ADB。
+                    identity = PrivilegeRouter.Identity.ADB
+                    PrivilegeRouter.setIdentity(PrivilegeRouter.Identity.ADB)
+                    Toast.makeText(
+                        homeContext,
+                        "没有拿到有效的 root 授权，已保持 ADB 身份",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+
+            IdentityDoCard(
+                identity = identity,
+                hasRoot = rootGranted,
+                rootModeTag = rootModeTag(activateViewModel.rootStatus),
+                onIdentityChange = { next ->
+                    // 【v1.5.1 · 需求①】这里只记「想切到哪个」，不再直接写入：
+                    // 写入 + 重启都放到确认框的「确定」里。点同一个身份不弹框。
+                    if (next != identity) {
+                        pendingIdentity = next
+                    }
+                }
+            )
+
+            // 【v1.5.1 · 需求①】身份切换确认框。
+            // 为什么不直接切：libsu 的 shell builder 与 server 的连接身份都是
+            // **进程启动时**按当时的偏好生成一次，只改偏好不重启根本不会换档，
+            // 用户会以为「切了没反应」。所以把「要不要重启」交给用户决定：
+            //   确定 → 写入偏好 + 重启应用（真正换档）
+            //   取消 → 什么都不写，保持原身份
+            val pending = pendingIdentity
+            if (pending != null) {
+                val rootTag = rootModeTag(activateViewModel.rootStatus)
+                val targetLabel = when (pending) {
+                    PrivilegeRouter.Identity.ADB -> "ADB"
+                    PrivilegeRouter.Identity.ROOT ->
+                        if (rootTag.isEmpty()) "root" else "root($rootTag)"
+                    PrivilegeRouter.Identity.ROOT_SHELL ->
+                        stringResource(R.string.home_root_shell_chip)
+                }
+                AlertDialog(
+                    onDismissRequest = { pendingIdentity = null },
+                    title = { Text(text = "切换权限身份") },
+                    text = {
+                        Text(
+                            text = "即将切换到 $targetLabel 身份。\n\n" +
+                                    "切换需要重启应用才会真正生效：\n" +
+                                    "· 点「确定」立即重启应用\n" +
+                                    "· 点「取消」保持当前身份不变"
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(
+                            onClick = {
+                                pendingIdentity = null
+                                identity = pending
+                                PrivilegeRouter.setIdentity(pending)
+                                homeScope.launch {
+                                    // root-shell 需要先把 server 拉成 root，再重启，
+                                    // 否则重启后仍是旧的 server 身份（沿用原有链路）。
+                                    if (pending == PrivilegeRouter.Identity.ROOT_SHELL &&
+                                        !PrivilegeRouter.isServerRoot()
+                                    ) {
+                                        runCatching { activateViewModel.startRootSmart() }
+                                    }
+                                    restartApplication(homeContext)
+                                }
+                            }
+                        ) {
+                            Text(text = "确定")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { pendingIdentity = null }) {
+                            Text(text = "取消")
+                        }
+                    }
+                )
             }
 
             UpdateCard()
@@ -234,12 +415,22 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
             IssueReportCard()
         }
     }
+
+    // 【重启中】提示：点「重启」并确认后显示，约 4 秒（设备随即重启）
+    if (rebooting) {
+        AlertDialog(
+            onDismissRequest = {},
+            confirmButton = {},
+            title = { Text(text = stringResource(R.string.home_rebooting)) },
+            text = { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+        )
+    }
 }
 
 @Composable
 fun SupportCard() {
     val uriHandler = LocalUriHandler.current
-    val githubUrl = "https://github.com/bufanchen121101/AxManagerD"
+    val githubUrl = "https://github.com/bufanchen121101/Axter"
 
     ElevatedCard(
         onClick = {
@@ -319,7 +510,9 @@ fun StatusCard(
     activateViewModel: ActivateViewModel,
     moduleCount: Int = 0,
     privilegeCount: Int = 0,
-    onClick: (Boolean) -> Unit = {}
+    onClick: (Boolean) -> Unit = {},
+    // 可选：运行中卡片右上角箭头的入口（不传则不显示，保持其他调用方零改动）
+    onOpenShell: (() -> Unit)? = null,
 ) {
     val axeronInfo = activateViewModel.axeronInfo
     val context = LocalContext.current
@@ -352,12 +545,8 @@ fun StatusCard(
         ),
         modifier = Modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
     ) {
-        val scope = rememberCoroutineScope()
         val updating = stringResource(R.string.updating)
-        var debugClickCount by remember { mutableIntStateOf(0) }
-        var debugJob: Job? by remember { mutableStateOf(null) }
 
         Box(
             modifier = Modifier
@@ -371,17 +560,12 @@ fun StatusCard(
                         uriHandler.openUri(extraStepUrl)
                         return@clickable
                     }
-                    if (isRunning) {
-                        debugClickCount++
-                        debugJob?.cancel()
-                        debugJob = scope.launch {
-                            delay(1000)
-                            debugClickCount = 0
-                        }
-                        if (debugClickCount >= 8) {
-                            throw RuntimeException("AxManager Manual Crash Test")
-                        }
-                    }
+                    // 【v1.6.5 移除 · 调试残留导致的真实崩溃】
+                    // 这里原来有一段「运行中连点卡片 8 次就手动抛异常」的调试代码：
+                    //   if (debugClickCount >= 8) throw RuntimeException("AxManager Manual Crash Test")
+                    // 它挂在整张卡片（含右上角箭头）的 clickable 上，机主连点就会真的崩溃，
+                    // 崩溃栈正是 HomeKt.StatusCard$lambda$3$6$0 → "AxManager Manual Crash Test"。
+                    // 发行版绝不能保留任何「主动制造崩溃」的代码，整段删除。
                     onClick(isRunning)
                 }
         ) {
@@ -481,40 +665,6 @@ fun StatusCard(
                 }
 
                 isRunning -> {
-                    val ownerChip = when {
-                        activateViewModel.isDeviceOwner -> {
-                            stringResource(R.string.home_device_owner_chip)
-                        }
-
-                        activateViewModel.isTempDoActive && !activateViewModel.isProfileOwner -> {
-                            stringResource(R.string.temp_do_active_label)
-                        }
-
-                        activateViewModel.isProfileOwnerActive && !activateViewModel.isTempDoActive -> {
-                            stringResource(R.string.temp_profile_owner_active_label)
-                        }
-
-                        // 【v1.9.1】root 降权到 shell：Axeron 服务以 root 身份拉起
-                        // （isRootActive），且最近一次成功启动方式记录为 ROOT。
-                        //
-                        // 顺序很关键：设备所有者 / 临时 DO / 临时 PO 的分支都在上面，
-                        // 因此「既是 root 又已成为设备所有者」时仍显示设备所有者，
-                        // 不会被本条 root-shell 覆盖。
-                        activateViewModel.isRootActive &&
-                            frb.axeron.api.core.AxeronSettings.getLastLaunchMode() ==
-                            frb.axeron.api.core.AxeronSettings.LaunchMethod.ROOT -> {
-                            stringResource(R.string.home_root_shell_chip)
-                        }
-
-                        // 【新增】已激活（Shizuku / Root / DP / WS 等）但本应用不是设备所有者：
-                        // 此时 Axeron 服务以 shell 身份运行，如实标注。
-                        activateViewModel.isFullyActivated -> {
-                            stringResource(R.string.home_shell_chip)
-                        }
-
-                        else -> null
-                    }
-
                     var time by remember { mutableLongStateOf(0) }
                     LaunchedEffect(Unit) {
                         while (true) {
@@ -523,49 +673,161 @@ fun StatusCard(
                         }
                     }
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            StatusRing(
-                                icon = Icons.Filled.Check,
-                                tint = LocalContentColor.current
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            // 右上角入口：按需求去掉原来的「关机键」，只保留进入终端的箭头
+                            onOpenShell?.let { open ->
+                                IconButton(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 2.dp, end = 2.dp),
+                                    onClick = open
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null
+                                    )
+                                }
+                            }
+
+                            // 软件图标水印：直接用源码资源 drawable/ic_axeron（官方 A 形标记）
+                            Icon(
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = 2.dp)
+                                    .size(width = 118.dp, height = 148.dp)
+                                    .alpha(0.14f),
+                                painter = painterResource(R.drawable.ic_axeron),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
-                            Text(
-                                text = stringResource(id = R.string.home_running),
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            ownerChip?.let {
-                                StatusChip(text = it)
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 16.dp, end = 40.dp, top = 16.dp, bottom = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(id = R.string.home_running),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(11.dp)
+                                            .clip(CircleShape)
+                                            .background(LocalContentColor.current)
+                                    )
+                                }
+
+                                // 运行时间 ｜ PID ｜ Ver（等宽数字，单条胶囊）
+                                // 宽度按卡片内宽分配、三段各自 weight 平分；
+                                // 文字一律 maxLines=1 + 不换行，避免被压成逐字竖排。
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(50))
+                                        .background(LocalContentColor.current.copy(alpha = 0.08f))
+                                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = formatUptime(
+                                            time,
+                                            stringResource(R.string.day_singular),
+                                            stringResource(R.string.day_plural)
+                                        ),
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    MetaDivider()
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "PID",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            text = "${axeronInfo.serverInfo.pid}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    MetaDivider()
+                                    Row(
+                                        modifier = Modifier.weight(1f),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Ver",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            text = "${axeronInfo.serverInfo.versionCode}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
                             }
                         }
-                        Text(
-                            text = stringResource(
-                                R.string.home_stats,
-                                privilegeCount,
-                                moduleCount
-                            ),
-                            style = MaterialTheme.typography.bodyMedium
-                        )
-                        Text(
-                            text = formatUptime(
-                                time,
-                                stringResource(R.string.day_singular),
-                                stringResource(R.string.day_plural)
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace
-                        )
+
+                        // 下半：特权数量 / 模块数量（与上半分色，贴合设计稿）
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surface)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            StatTile(
+                                count = privilegeCount,
+                                label = stringResource(R.string.home_privilege_count),
+                                icon = AxeronIcons.AxeronShield,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 14.dp)
+                                    .width(1.dp)
+                                    .height(34.dp)
+                                    .background(MaterialTheme.colorScheme.outlineVariant)
+                            )
+                            StatTile(
+                                count = moduleCount,
+                                label = stringResource(R.string.home_module_count),
+                                icon = Icons.Outlined.Extension,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                 }
-
 
                 else -> {
                     Row(
@@ -904,3 +1166,206 @@ fun IssueReportCard() {
     }
 }
 
+/** 卡片下半的一格统计：图标方块 + 名称 + 数量（对应「特权 / 模块」两栏）。 */
+@Composable
+private fun StatTile(
+    count: Int,
+    label: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                modifier = Modifier.size(20.dp),
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        }
+        Column {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = count.toString(),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                fontFamily = FontFamily.Monospace
+            )
+        }
+    }
+}
+
+/** 运行信息胶囊里的竖分隔线。 */
+@Composable
+private fun MetaDivider() {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(14.dp)
+            .background(LocalContentColor.current.copy(alpha = 0.20f))
+    )
+}
+
+/**
+ * root 工作模式的展示后缀，用于身份条里的 `root(Magic Mount)` 这类文案。
+ *
+ * 只有「临时」需要本地化（三语），其余是各管理器自己的技术名，保持原样。
+ */
+@Composable
+private fun rootModeTag(status: RootManager.Status): String = when (status.mode) {
+    RootManager.WorkMode.MAGIC_MOUNT -> "Magic Mount"
+    RootManager.WorkMode.KERNEL_PATCH -> "KernelPatch"
+    RootManager.WorkMode.LKM -> "LKM"
+    RootManager.WorkMode.GKI -> "GKI"
+    RootManager.WorkMode.TEMPORARY -> stringResource(R.string.root_mode_temporary)
+    RootManager.WorkMode.NONE -> ""
+}
+
+/**
+ * 授权方式：一行横向胶囊按钮（数量随实际拥有的权限增减），末尾是 DO 闸门。
+ *
+ * - 只显示**真实拥有**的权限：没有 root 时不会出现 `root` / `root-shell` 两项；
+ * - 选择只决定「用哪个身份执行」，持久化到 [AxeronSettings.setPrivilegeIdentity]，
+ *   不改变 ADB shell 原有的「Axeron server 优先 → Shizuku 回退」链路；
+ * - DO 胶囊整体配色跟随主题，仅「开 / 关」两个字为红色；关闭时只阻断模块经
+ *   `axeron-dpm`（[frb.axeron.manager.AxManagerProvider.callExecDpm]）的调用，
+ *   软件自身的授权、挂起等操作照常可用。
+ */
+@Composable
+fun IdentityDoCard(
+    identity: PrivilegeRouter.Identity,
+    hasRoot: Boolean,
+    rootModeTag: String,
+    onIdentityChange: (PrivilegeRouter.Identity) -> Unit,
+) {
+    var doEnabled by remember {
+        mutableStateOf(runCatching { AxeronSettings.getModuleDoEnabled() }.getOrDefault(false))
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = stringResource(R.string.home_auth_method),
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IdentityChip(
+                label = "ADB",
+                selected = identity == PrivilegeRouter.Identity.ADB
+            ) { onIdentityChange(PrivilegeRouter.Identity.ADB) }
+
+            if (hasRoot) {
+                IdentityChip(
+                    label = if (rootModeTag.isEmpty()) "root" else "root($rootModeTag)",
+                    selected = identity == PrivilegeRouter.Identity.ROOT
+                ) { onIdentityChange(PrivilegeRouter.Identity.ROOT) }
+
+                IdentityChip(
+                    label = stringResource(R.string.home_root_shell_chip),
+                    selected = identity == PrivilegeRouter.Identity.ROOT_SHELL
+                ) { onIdentityChange(PrivilegeRouter.Identity.ROOT_SHELL) }
+            }
+
+            DoChip(enabled = doEnabled) { next ->
+                doEnabled = next
+                runCatching { AxeronSettings.setModuleDoEnabled(next) }
+            }
+        }
+    }
+}
+
+/** 授权方式里的一个胶囊按钮。 */
+@Composable
+private fun IdentityChip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    Text(
+        text = label,
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(
+                if (selected) accent else MaterialTheme.colorScheme.surfaceContainerHighest
+            )
+            .border(
+                width = 1.dp,
+                color = if (selected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant,
+                shape = RoundedCornerShape(50)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        style = MaterialTheme.typography.bodySmall,
+        fontFamily = FontFamily.Monospace,
+        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+    )
+}
+
+/** DO 闸门胶囊：整体配色与主题一致；「开」为绿色、「关」为红色。 */
+@Composable
+private fun DoChip(enabled: Boolean, onToggle: (Boolean) -> Unit) {
+    val accent = MaterialTheme.colorScheme.primary
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(50))
+            .background(accent.copy(alpha = 0.12f))
+            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(50))
+            .clickable { onToggle(!enabled) }
+            .padding(horizontal = 14.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "DO",
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.SemiBold,
+            color = accent
+        )
+        Text(
+            text = stringResource(if (enabled) R.string.do_gate_on else R.string.do_gate_off),
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = FontWeight.Bold,
+            // 开启时「开」显示绿色，关闭时「关」仍为红色。
+            color = if (enabled) Color(0xFF43A047) else Color(0xFFE53935)
+        )
+    }
+}
+
+/**
+ * 重启本应用（切换权限身份后用）。
+ *
+ * 与 `CrashActivity.restartApp()` 同一套做法：先以 `CLEAR_TASK` 打开主界面，
+ * 再结束当前进程 —— 只有换进程，libsu / server 的连接身份才会按新偏好重建。
+ */
+private fun restartApplication(context: Context) {
+    runCatching {
+        val intent = Intent(context, AxActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        }
+        context.startActivity(intent)
+    }
+    android.os.Process.killProcess(android.os.Process.myPid())
+}

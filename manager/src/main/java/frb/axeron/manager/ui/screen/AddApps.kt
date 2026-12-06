@@ -18,7 +18,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,18 +82,18 @@ fun AddAppsScreen(
                 var isAdded by remember(app.packageName) {
                     mutableStateOf(app.isAdded)
                 }
+                // 【修复 · 进页面就批量写文件】
+                // 旧实现在这里挂 `LaunchedEffect(isAdded)`：它在**首次组合时也会执行一次**，
+                // 于是每次打开本页，列表里每一个「未添加」的应用都会触发一次
+                // `removeApp()` → 每次都重写一遍 added_apps.txt（几百个应用几百次写盘）。
+                // 现在改成只在用户真正切换开关时执行。
 
-                // Side-effect pindah ke sini
-                LaunchedEffect(isAdded) {
-                    if (isAdded) {
-                        appsViewModel.addApp(app)
-                    } else {
-                        appsViewModel.removeApp(app.packageName)
-                    }
-                }
 
                 ListItem(
-                    modifier = Modifier.padding(6.dp),
+                    // 增删过渡：筛选 / 增删时淡入淡出并平滑让位
+                    modifier = Modifier
+                        .padding(6.dp)
+                        .animateItem(),
                     headlineContent = {
                         Text(
                             text = app.label,
@@ -126,6 +125,11 @@ fun AddAppsScreen(
                             checked = isAdded,
                             onCheckedChange = { checked ->
                                 isAdded = checked
+                                if (checked) {
+                                    appsViewModel.addApp(app)
+                                } else {
+                                    appsViewModel.removeApp(app.packageName)
+                                }
                             }
                         )
                     }

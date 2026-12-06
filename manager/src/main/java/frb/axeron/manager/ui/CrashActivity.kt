@@ -132,7 +132,7 @@ class CrashActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.error
                         )
                         Text(
-                            text = "AxManagerD has encountered a problem and crashed.",
+                            text = "Axter has encountered a problem and crashed.",
                             style = MaterialTheme.typography.bodyMedium
                         )
                     }

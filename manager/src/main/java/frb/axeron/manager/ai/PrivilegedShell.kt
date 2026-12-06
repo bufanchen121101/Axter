@@ -4,6 +4,7 @@ import android.content.pm.PackageManager
 import android.util.Log
 import frb.axeron.api.Axeron
 import frb.axeron.api.AxeronPluginService
+import frb.axeron.manager.util.PrivilegeRouter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
@@ -32,13 +33,22 @@ object PrivilegedShell {
 
     /** 执行通道。 */
     enum class Channel {
+        /**
+         * 【Root 接入】已获得 root（uid 0）：所有命令以 `su -c` 执行。
+         *
+         * 与 [AXERON] 的区别：Axeron server 的身份取决于它被谁拉起——
+         * 由 root 拉起时它本身就是 uid 0，由 Shizuku 拉起时是 uid 2000。
+         * 本档位表示「确定以 root 身份直接执行」，优先级最高。
+         */
+        ROOT,
+
         /** 已激活：走 Axeron（软件内 ADB 能力）。 */
         AXERON,
 
         /** 未激活但已获 Shizuku 授权：走 Shizuku（shell 身份）。 */
         SHIZUKU,
 
-        /** 两条通道都不可用。 */
+        /** 通道都不可用。 */
         NONE,
     }
 
@@ -56,29 +66,70 @@ object PrivilegedShell {
     /** Shizuku 服务是否在跑（不代表已授权）。 */
     fun isShizukuAlive(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
 
+    /** 只读转发到 [PrivilegeRouter] 的通道判定（root 优先）。 */
+    private fun channelOfRouter(): PrivilegeRouter.Channel = PrivilegeRouter.channel()
+
     /** 是否已获得 Shizuku 的真实授权。 */
     fun isShizukuGranted(): Boolean =
         isShizukuAlive() && runCatching {
             Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
 
-    /** 当前可用的执行通道。 */
-    fun channel(): Channel = when {
-        isAxeronAlive() -> Channel.AXERON
-        isShizukuGranted() -> Channel.SHIZUKU
-        else -> Channel.NONE
+    /**
+     * 当前可用的执行通道。
+     *
+     * 【v1.5.1 修复 · ADB 身份却拿到 uid 0】
+     *
+     * 旧写法只要 Axeron server 活着就返回 [Channel.AXERON]，而 server 的身份由
+     * **拉起它的进程**决定：由 root 拉起时它本身就是 uid 0。于是身份选 ADB 也会
+     * 拿到 uid 0。现在与 [PrivilegeRouter.execAsShell] 同一口径：
+     * 只有 root-shell 档且 server 确实是 root 时才允许用 server，
+     * 其余情况必须落到 Shizuku（真实 uid 2000），都没有就如实返回 [Channel.NONE]。
+     */
+    fun channel(): Channel = when (channelOfRouter()) {
+        PrivilegeRouter.Channel.ROOT -> Channel.ROOT
+        PrivilegeRouter.Channel.SHELL -> {
+            val rootServerAllowed = PrivilegeRouter.selectedIdentity() ==
+                    PrivilegeRouter.Identity.ROOT_SHELL && PrivilegeRouter.isServerRoot()
+            when {
+                isAxeronAlive() && (rootServerAllowed || !PrivilegeRouter.isServerRoot()) ->
+                    Channel.AXERON
+                isShizukuGranted() -> Channel.SHIZUKU
+                else -> Channel.NONE
+            }
+        }
+        PrivilegeRouter.Channel.NONE -> Channel.NONE
     }
 
     /** 通道名（给 UI 显示用，纯技术标识，不参与文案定制）。 */
     fun channelName(target: Channel = channel()): String = when (target) {
+        Channel.ROOT -> "root (uid 0)"
         Channel.AXERON -> "Axeron shell (uid 2000)"
         Channel.SHIZUKU -> "Shizuku shell (uid 2000)"
         Channel.NONE -> "-"
     }
 
-    /** 用当前可用通道执行一条命令。 */
+    /** 用当前可用通道执行一条命令（root 优先，无 root 时按 Axeron → Shizuku 回退）。 */
     suspend fun exec(command: String, timeoutMs: Long = 30_000L): ExecResult =
         when (channel()) {
+            // 【Root 接入】已获 root → 所有命令以 uid 0 执行。
+            Channel.ROOT -> {
+                val r = PrivilegeRouter.execAsRoot(command, timeoutMs)
+                if (r.ok || r.code != -1) {
+                    ExecResult(ok = r.ok, code = r.code, out = r.out, err = r.err)
+                } else {
+                    // root 档**进程级失败**（su 未授权 / 管理器拒绝 / 超时）：
+                    // 按「有 root 走 root，无 root 才走 shell」的口径如实降级，
+                    // 避免 root 被临时撤销后整条链路直接不可用。
+                    Log.w(TAG, "root 通道不可用，降级 shell：${r.err}")
+                    when {
+                        isAxeronAlive() -> execViaAxeron(command, timeoutMs)
+                        isShizukuGranted() -> execViaShizuku(command, timeoutMs)
+                        else -> ExecResult(ok = false, code = r.code, out = r.out, err = r.err)
+                    }
+                }
+            }
+
             Channel.AXERON -> execViaAxeron(command, timeoutMs)
             Channel.SHIZUKU -> execViaShizuku(command, timeoutMs)
             Channel.NONE -> ExecResult(

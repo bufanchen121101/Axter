@@ -23,7 +23,13 @@ fun AxSnackBarHost(
     hostState: SnackbarHostState
 ) {
 
-    SnackbarHost(hostState = hostState) { data ->
+    SnackbarHost(
+        hostState = hostState,
+        // 【1.5.0】避让悬浮胶囊底栏：底栏是浮在内容之上的覆盖层，宿主贴在页面最底部
+        // 会被整个盖住（用户反馈：卸载应用的「用什么权限、什么方式」提示看不见）。
+        // 上抬底栏占用的高度；底栏隐藏的路由 inset 为 0，布局与原来一致。
+        modifier = Modifier.padding(bottom = LocalBottomBarInset.current)
+    ) { data ->
         return@SnackbarHost Snackbar(
             modifier = Modifier.padding(12.dp),
             containerColor = MaterialTheme.colorScheme.secondaryContainer,

@@ -23,8 +23,9 @@ import frb.axeron.manager.owner.DeviceOwnerPrivilege
  */
 object AppManageRouter {
 
-    /** 等级数值越大能力越强（DO＞PO＞DP＞SHELL＞NONE），用于排序/展示。 */
+    /** 等级数值越大能力越强（ROOT＞DO＞PO＞DP＞SHELL＞NONE），用于排序/展示。 */
     fun rankOf(level: AppManagePrivilegeLevel): Int = when (level) {
+        AppManagePrivilegeLevel.ROOT -> 5
         AppManagePrivilegeLevel.DO -> 4
         AppManagePrivilegeLevel.PO -> 3
         AppManagePrivilegeLevel.DP -> 2
@@ -50,6 +51,8 @@ object AppManageRouter {
      * @param hasLocalDpm 本进程内的 DPM 是否真的可用（DO/PO 本体，或 Dhizuku 已授权）。
      *                    **仅持有 DP Role 时为 false**，此时本地 DPM 必然报
      *                    「Device Owner not active」，因此不生成该候选。
+     * @param hasRoot     当前是否已获得 root（uid 0）。为 true 时生成**最高优先**的 root 档，
+     *                    该档位不经 DPM、不经 server，直接 `su -c` 执行同样的 `pm` / `cmd` 命令。
      * @param userId      目标用户（默认 0）。
      */
     fun candidates(
@@ -61,9 +64,10 @@ object AppManageRouter {
         hasShell: Boolean,
         hasLocalDpm: Boolean,
         userId: Int = 0,
+        hasRoot: Boolean = false,
     ): List<AppManagePlan> {
-        val out = ArrayList<AppManagePlan>(4)
-        val seen = HashSet<String>(4)
+        val out = ArrayList<AppManagePlan>(5)
+        val seen = HashSet<String>(5)
 
         fun add(plan: AppManagePlan) {
             val key = plan.localAction?.joinToString(separator = " ")
@@ -72,6 +76,17 @@ object AppManageRouter {
             if (seen.add(key)) out += plan
         }
 
+        // ⓪ ROOT：已获 root（uid 0）时排在最前 —— 用户要求「用 root 激活则所有操作走 root」。
+        //
+        // 为什么 root 优先于 DO：root 是系统级身份，`pm suspend` / `pm hide` /
+        // 卸载系统应用等全部畅通，且不需要 DPM 的任何声明；DO 仍受 API 范围约束。
+        // 命令内容与 shell 档一致（`pm` / `cmd`），只是执行身份从 2000 变成 0。
+        // 去重规则会顺带把后面完全相同的 shell 档去掉，避免同一命令跑两遍。
+        if (hasRoot) {
+            buildCommand(action, pkg, AppManagePrivilegeLevel.ROOT, userId)?.let {
+                add(AppManagePlan(AppManageMethod.SHELL_CMD, AppManagePrivilegeLevel.ROOT, shellCommand = it))
+            }
+        }
         // ① DO：真正的设备所有者 + 本地 DPM 真的可用
         if (hasDo && hasLocalDpm) {
             localActionFor(action)?.let {
@@ -149,6 +164,7 @@ object AppManageRouter {
         userId: Int = 0,
         hasLocalDpm: Boolean = hasDo,
         hasPo: Boolean = false,
+        hasRoot: Boolean = false,
     ): AppManagePlan {
         candidates(
             action = action,
@@ -159,9 +175,11 @@ object AppManageRouter {
             hasShell = hasShell,
             hasLocalDpm = hasLocalDpm,
             userId = userId,
+            hasRoot = hasRoot,
         ).firstOrNull()?.let { return it }
 
         val best = when {
+            hasRoot -> AppManagePrivilegeLevel.ROOT
             hasDo -> AppManagePrivilegeLevel.DO
             hasPo -> AppManagePrivilegeLevel.PO
             hasDp -> AppManagePrivilegeLevel.DP
@@ -169,7 +187,7 @@ object AppManageRouter {
             else -> AppManagePrivilegeLevel.NONE
         }
         val reason = if (best == AppManagePrivilegeLevel.NONE) {
-            "无可用权限：需要 Device Owner / Profile Owner / DP Role / Shizuku shell 之一"
+            "无可用权限：需要 Root / Device Owner / Profile Owner / DP Role / Shizuku shell 之一"
         } else {
             "${actionLabel(action)} 在 ${levelLabel(best)} 权限下无可用实现"
         }
@@ -184,7 +202,12 @@ object AppManageRouter {
      * [DeviceOwnerPrivilege.execute] 执行（同一套 DPM 实现，命令行格式复用）。
      */
     private fun localActionFor(action: AppManageAction): List<String>? = when (action) {
-        AppManageAction.FREEZE -> listOf("force-stop")
+        // 【修复 · 冻结必然重复执行】
+        // 本地 DPM 命令表里只有 `force-stop`，**没有 disable**；而「冻结」的生效判据是
+        // `!isEnabled()`（见 AppManageVerifier）。只停进程不会改 enabled 状态 → 校验恒为
+        // false → 必然再降档到 shell 跑一遍 `am force-stop; pm disable-user`，
+        // 同一个动作被执行两次。这里如实返回 null：冻结统一走 shell / root 一条命令。
+        AppManageAction.FREEZE -> null
         AppManageAction.SUSPEND -> listOf("suspend")
         AppManageAction.HIDE -> listOf("hide")
         AppManageAction.FORCE_UNINSTALL -> listOf("uninstall")
@@ -218,6 +241,7 @@ object AppManageRouter {
             "pm suspend --user $userId $pkg"
         // 隐藏：从启动器隐藏（hide 需要高权限）
         AppManageAction.HIDE -> when (level) {
+            AppManagePrivilegeLevel.ROOT,
             AppManagePrivilegeLevel.DO,
             AppManagePrivilegeLevel.PO,
             AppManagePrivilegeLevel.DP -> "pm hide $pkg"
@@ -237,6 +261,7 @@ object AppManageRouter {
         }
         // 恢复：撤销上述限制
         AppManageAction.RESTORE -> when (level) {
+            AppManagePrivilegeLevel.ROOT,
             AppManagePrivilegeLevel.DO,
             AppManagePrivilegeLevel.PO,
             AppManagePrivilegeLevel.DP ->
@@ -263,6 +288,7 @@ object AppManageRouter {
     }
 
     fun levelLabel(level: AppManagePrivilegeLevel): String = when (level) {
+        AppManagePrivilegeLevel.ROOT -> "Root(uid 0)"
         AppManagePrivilegeLevel.DO -> "设备所有者(DO)"
         AppManagePrivilegeLevel.PO -> "资料所有者(PO)"
         AppManagePrivilegeLevel.DP -> "DP Role"

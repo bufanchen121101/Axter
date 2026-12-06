@@ -22,7 +22,6 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -82,10 +81,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -110,7 +109,6 @@ import frb.axeron.manager.ui.component.ConfirmResult
 import frb.axeron.manager.ui.component.rememberConfirmDialog
 import frb.axeron.manager.ui.component.rememberLoadingDialog
 import frb.axeron.manager.ui.util.ClipboardUtil
-import frb.axeron.manager.ui.util.toBitmapSafely
 import frb.axeron.manager.ui.viewmodel.ActivateViewModel
 import frb.axeron.manager.ui.viewmodel.ViewModelGlobal
 // 【v1.4.7】提权界面路由（compose-destinations 生成，位于 generated.destinations 包）。
@@ -135,10 +133,37 @@ fun ActivateScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
     // 而 axeronInfo 只是它的一份快照，个别情况下（如 data class 相等、先 Running 后补齐）
     // 单独监听 axeronInfo 可能不触发重组，导致「激活成功却不跳回主页」。
     // 这里任一信号满足条件即返回上一页；不加 delay / popped 标记（那会造成崩溃）。
+    //
+    // 【v1.6.5 修复 ·「点主页右上角箭头进激活页，立刻闪回主页」】
+    // 上一版把「主动查看」写成：manualOpen 时只看 activateStatus is Running。
+    // 但服务正常运行时 activateStatus 恒为 Running，于是页面刚组合就命中
+    // navigator.popBackStack() —— 依旧是一进去就被弹回主页。
+    // 现在改为「进入基线」判定，不再靠当前状态盲猜：
+    //   · 进入本页的第一帧只记录当时的运行状态（entryRunning），**不跳转**；
+    //   · 主动查看（主页箭头）：永不自动返回，返回由用户按返回键决定；
+    //   · 其它入口（点卡片激活 / 引导跳转）：只有「进入时未运行 → 之后变为运行」
+    //     （即激活真的成功）才返回主页。
+    // 用 rememberSaveable 缓存，旋转 / 进程重建后不会重新判成「未运行」又被弹回。
+    val manualOpen = rememberSaveable { activateViewModel.consumeManualOpen() }
+    var entryRunning by rememberSaveable { mutableStateOf(false) }
+    var entryCaptured by rememberSaveable { mutableStateOf(false) }
+
     LaunchedEffect(axeronInfo, activateStatus) {
-        val running = activateStatus is ActivateViewModel.ActivateStatus.Running ||
+        val runningNow = activateStatus is ActivateViewModel.ActivateStatus.Running ||
                 (axeronInfo.isRunning() && !axeronInfo.isNeedUpdate())
-        if (running) {
+
+        // 第一帧只记基线，绝不返回：这一步是「一进页面就被弹走」的根治点。
+        if (!entryCaptured) {
+            entryRunning = runningNow
+            entryCaptured = true
+            return@LaunchedEffect
+        }
+
+        // 主动查看：停留在本页。
+        if (manualOpen) return@LaunchedEffect
+
+        // 只有「进来时没在运行」的页面，才把「变为运行」当作激活成功并返回。
+        if (runningNow && !entryRunning) {
             navigator.popBackStack()
         }
     }
@@ -213,7 +238,13 @@ fun ActivateScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
                 descRes = R.string.section_desc_authorization,
             )
             PermissionSections(activateViewModel)
-            NewPermissionPathCard(navigator, activateViewModel)
+            // 【v2.0.0 Root 接入】授权区新增「Root 权限」卡：识别管理器 + 申请超级用户权限。
+            RootPermissionCard(activateViewModel)
+            // 【v2.0.0 版式精简 · 按需求移除】「DP + Shizuku（走 ADB 分支）」卡片不再显示。
+            // 原因：该路径以 shell(uid 2000) 身份执行 `dpm set-device-owner`，命中 ADB 分支，
+            // 必须先清空全部账户才能成功；与下方「直连激活」（非 ADB 分支、不读账户）功能重复，
+            // 保留只会把授权区拉得很长。函数本体保留（NewPermissionPathCard），此处不再调用。
+            // NewPermissionPathCard(navigator, activateViewModel)
             // 【v1.6.1】卡片 2：非 ADB 直连激活（无需 Shizuku 宿主身份、无需清账户）。
             // 按需求放在「授权区」，紧跟卡片 1 之后。
             DirectActivationCard(navigator, activateViewModel)
@@ -222,13 +253,15 @@ fun ActivateScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
             // 本次仅移动调用位置，卡片内部实现一行未改。
             TempDeviceOwnerCard(activateViewModel)
             TempProfileOwnerCard(activateViewModel)
-            // 【本次需求】「设备所有者权限转移」卡从激活区上移到授权区末尾。
-            // 仅调整调用位置，卡片内部实现一行未改。
-            OwnerTransferCard(activateViewModel)
+            // 【本次改动】「权限转移」已整体搬到 设置 → 设备所有者设置（折叠名单），
+            // 激活页不再保留入口，避免同一个功能出现两处。
+            // 新的实现在 ui/component/OwnerTransferSection.kt。
 
+            // 【v2.0.0 版式精简 · 按需求移除】激活区不再显示说明文字
+            // （原为「启动 Axeron 服务。以下任意一种方式均可，效果都是让服务运行起来。」），
+            // 分区标题下方直接进入卡片，减少一屏内的文字密度。
             SectionHeader(
                 titleRes = R.string.section_title_activation,
-                descRes = R.string.section_desc_activation,
             )
             // —— 激活区：DO/PO 激活入口（v1.3.0：由「授权区」下移至此） ——
             DeviceOwnerActivateCard(activateViewModel)
@@ -592,6 +625,162 @@ fun WirelessDebuggingCard(
     }
 }
 
+/**
+ * 【v2.0.0 · Root 接入】授权区的「Root 权限」卡片。
+ *
+ * 三件事：
+ *  ① 识别设备上的 root 管理器（Magisk / KernelSU / APatch，依据见 [frb.axeron.manager.util.RootManager]）；
+ *  ② 展示当前状态：已授权 / 已检测到但未授权 / 未检测到；
+ *  ③ 提供「申请 Root 权限」按钮 —— 只有点它才会真正执行 `su`，让管理器弹窗。
+ *
+ * 进入页面时只做**无副作用**探测（[ActivateViewModel.refreshRootState]），
+ * 所以「没有 root 的设备」不会被反复弹窗打扰。
+ */
+@SuppressLint("ShowToast")
+@Composable
+fun RootPermissionCard(activateViewModel: ActivateViewModel) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val loadingDialog = rememberLoadingDialog()
+    val status = activateViewModel.rootStatus
+
+    // 无副作用刷新：只查管理器包名 / su 落点 / 数据目录，不执行 su。
+    OnResumeEffect {
+        activateViewModel.refreshRootState()
+    }
+
+    val grantedMsg = stringResource(R.string.root_granted_msg)
+    val deniedMsg = stringResource(R.string.root_denied_msg)
+    val noRootMsg = stringResource(R.string.root_no_root_msg)
+    val managerLabel = stringResource(R.string.root_manager_label)
+
+    ElevatedCard(
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Outlined.Shield,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = stringResource(R.string.root_permission_title),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            Text(
+                text = stringResource(R.string.root_permission_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            // —— 状态徽章（与设备所有者卡保持同一视觉语言）——
+            val granted = status.isGranted
+            Surface(
+                color = if (granted) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceVariant
+                },
+                shape = MaterialTheme.shapes.small,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        modifier = Modifier.size(14.dp),
+                        imageVector = if (granted) Icons.Filled.CheckCircle else Icons.Filled.Security,
+                        contentDescription = null,
+                        tint = if (granted) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                    Text(
+                        text = stringResource(
+                            when (status.state) {
+                                frb.axeron.manager.util.RootManager.State.GRANTED -> R.string.root_state_granted
+                                frb.axeron.manager.util.RootManager.State.NOT_GRANTED -> R.string.root_state_denied
+                                frb.axeron.manager.util.RootManager.State.NO_ROOT -> R.string.root_state_none
+                                else -> R.string.root_state_none
+                            }
+                        ),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+
+            // —— 管理器与版本（识别出来才显示，避免「未检测到」时出现空行）——
+            if (status.kind != frb.axeron.manager.util.RootManager.Kind.NONE) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = managerLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = buildString {
+                            append(status.kind.displayName)
+                            if (status.version.isNotBlank()) {
+                                append(' ')
+                                append(status.version)
+                            }
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
+            // —— 申请 / 重新检测 ——
+            Button(
+                onClick = {
+                    scope.launch {
+                        loadingDialog.withLoading {
+                            val result = activateViewModel.requestRootPermission()
+                            val msg = when {
+                                result.isGranted -> grantedMsg
+                                result.state == frb.axeron.manager.util.RootManager.State.NO_ROOT -> noRootMsg
+                                else -> deniedMsg
+                            }
+                            Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                // 已授权时按钮文案变成「重新检测」，点击仍然可用（重新走一次 su 复核）。
+                enabled = true
+            ) {
+                Icon(
+                    imageVector = if (granted) Icons.Filled.CheckCircle else Icons.Filled.PlayArrow,
+                    modifier = Modifier
+                        .padding(end = 10.dp)
+                        .size(16.dp),
+                    contentDescription = null
+                )
+                Text(
+                    stringResource(
+                        if (granted) R.string.root_recheck else R.string.root_request
+                    )
+                )
+            }
+        }
+    }
+}
+
 @SuppressLint("ShowToast")
 @Composable
 fun RootCard(
@@ -649,13 +838,24 @@ fun RootCard(
             Spacer(modifier = Modifier.size(20.dp))
             val failed = stringResource(R.string.failed_to_start)
             val success = stringResource(R.string.activate_success)
+            // 【v2.0.0】「设备根本没有 root」与「有 root 但被拒绝」分开提示
+            val noRootMsg = stringResource(R.string.root_no_root_msg)
             stringResource(R.string.please_wait)
             Button(
                 onClick = {
                     scope.launch {
                         loadingDialog.withLoading {
-                            val state = activateViewModel.startRoot()
+                            // 【v2.0.0 · 按需求改逻辑】旧实现直接 startRoot() → 内部无条件 `su -c`，
+                            // 没 root 的设备也只会得到「启动失败」。现在改为 startRootSmart()：
+                            //   ① 只读探测有没有 root → 没有就直接提示，不弹授权窗；
+                            //   ② 有 root 但未授权 → 申请（管理器弹窗）；
+                            //   ③ 已授权/刚授权 → 直接启动服务。
+                            val state = activateViewModel.startRootSmart()
                             when (state) {
+                                ActivateViewModel.ACTIVATE_NO_ROOT -> {
+                                    Toast.makeText(ctx, noRootMsg, Toast.LENGTH_LONG).show()
+                                }
+
                                 ActivateViewModel.ACTIVATE_FAILED -> {
                                     Toast.makeText(ctx, failed, Toast.LENGTH_SHORT).show()
                                 }
@@ -979,11 +1179,13 @@ fun ShizukuLaunchCard(activateViewModel: ActivateViewModel) {
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Icon(
-                    imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                    // 【v2.0.0】图标由「↗ 打开外部」（OpenInNew）改为「< >」代码符号，
+                    // 与文案「显示指令」对应：点击是把指令展开/复制，而不是跳转出去。
+                    imageVector = Icons.Outlined.Code,
                     modifier = Modifier
                         .padding(end = 10.dp)
                         .size(16.dp),
-                    contentDescription = "Copy"
+                    contentDescription = null
                 )
                 Text(stringResource(R.string.shizuku_launch_copy))
             }
@@ -1172,206 +1374,6 @@ fun TempProfileOwnerCard(activateViewModel: ActivateViewModel) {
 }
 
 @Composable
-fun OwnerTransferCard(activateViewModel: ActivateViewModel) {
-    val ctx = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    // 仅 DO / Profile Owner 才显示该卡片
-    if (!activateViewModel.canRemoveOwner) return
-
-    LaunchedEffect(Unit) {
-        activateViewModel.refreshTransferTargets()
-    }
-
-    val confirmDialog = rememberConfirmDialog()
-    val targets = activateViewModel.transferTargets
-
-    // 在 @Composable 作用域内预先解析字符串（不能在 onClick 回调里调用 stringResource）
-    val titleStr = stringResource(R.string.owner_transfer_title)
-    val confirmStr = stringResource(R.string.confirm)
-    val dismissStr = stringResource(R.string.cancel)
-    val confirmTemplate = stringResource(R.string.owner_transfer_confirm)
-    val successStr = stringResource(R.string.owner_transfer_success)
-    val failedTemplate = stringResource(R.string.owner_transfer_failed)
-
-    ElevatedCard(
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            // ---- 头部：图标 + 标题 + 右侧刷新 ----
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Shield,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-                Spacer(modifier = Modifier.width(10.dp))
-                Text(
-                    text = titleStr,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(
-                    onClick = { activateViewModel.refreshTransferTargets() },
-                    enabled = !activateViewModel.isTransferring
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        contentDescription = stringResource(R.string.owner_transfer_refresh),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.size(12.dp))
-
-            Text(
-                text = stringResource(R.string.owner_transfer_desc),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Spacer(modifier = Modifier.size(16.dp))
-
-            if (targets.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.owner_transfer_none_hint),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.size(12.dp))
-                OutlinedButton(
-                    onClick = { activateViewModel.refreshTransferTargets() },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Refresh,
-                        modifier = Modifier
-                            .padding(end = 10.dp)
-                            .size(16.dp),
-                        contentDescription = null
-                    )
-                    Text(stringResource(R.string.owner_transfer_refresh))
-                }
-            } else {
-                // ---- 目标列表：图标 + 应用名 + 包名（整行可点） ----
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    targets.forEach { t ->
-                        TransferTargetRow(
-                            target = t,
-                            enabled = !activateViewModel.isTransferring && t.supportsTransfer,
-                            onClick = {
-                                scope.launch {
-                                    val result = confirmDialog.awaitConfirm(
-                                        title = titleStr,
-                                        content = confirmTemplate.format(t.label),
-                                        markdown = false,
-                                        confirm = confirmStr,
-                                        dismiss = dismissStr
-                                    )
-                                    if (result == ConfirmResult.Confirmed) {
-                                        activateViewModel.transferOwnership(t.receiver) { ok, err ->
-                                            val msg = if (ok) {
-                                                successStr
-                                            } else {
-                                                failedTemplate.format(err.orEmpty())
-                                            }
-                                            Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
-                                        }
-                                    }
-                                }
-                            }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * 【v1.4.1】权限转移目标行（布局参照 OwnDroid 的 TransferOwnershipScreen）。
- *
- * 整行可点，左侧应用图标、中间应用名 + 包名，右侧箭头；不支持接收所有者身份的目标
- * 置灰并给出原因（旧实现直接把这类目标过滤掉，导致列表经常为空）。
- */
-@Composable
-private fun TransferTargetRow(
-    target: frb.axeron.manager.owner.DeviceOwnerExtras.TransferTarget,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    val ctx = LocalContext.current
-    val iconBitmap = remember(target.packageName) {
-        runCatching {
-            ctx.packageManager.getApplicationIcon(target.packageName).toBitmapSafely(96)
-        }.getOrNull()
-    }
-    val alpha = if (enabled) 1f else 0.45f
-
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(enabled = enabled, onClick = onClick)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp)
-        ) {
-            if (iconBitmap != null) {
-                Image(
-                    bitmap = iconBitmap.asImageBitmap(),
-                    contentDescription = null,
-                    alpha = alpha,
-                    modifier = Modifier.size(36.dp)
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Outlined.Shield,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary.copy(alpha = alpha),
-                    modifier = Modifier.size(36.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = target.label,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha)
-                )
-                Text(
-                    text = target.packageName,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = alpha)
-                )
-                if (!target.supportsTransfer) {
-                    Text(
-                        text = stringResource(R.string.owner_transfer_unsupported),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            Icon(
-                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary.copy(alpha = alpha),
-                modifier = Modifier.size(16.dp)
-            )
-        }
-    }
-}
-
-@Composable
 fun ComputerCard() {
     val context = LocalContext.current
 
@@ -1502,9 +1504,8 @@ fun DeviceOwnerActivateCard(activateViewModel: ActivateViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val loadingDialog = rememberLoadingDialog()
-    val shareLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.StartActivityForResult()
-    ) { }
+    // 【v2.0.0】原来这里还有一个 shareLauncher（用于分享设备所有者指令），
+    // 随「查看设备所有者指令」按钮一并移除，避免留下未使用的 rememberLauncher。
 
     // 进入界面时刷新一次真实 Owner 状态，避免激活后回到本页仍显示未激活。
 // 【修复④】改为 ON_RESUME 触发：撤销 DO/PO 后从外部页面返回时，
@@ -1582,74 +1583,11 @@ fun DeviceOwnerActivateCard(activateViewModel: ActivateViewModel) {
                 }
             }
 
-            // —— Step 1：把 AxManager 设为设备所有者（一次性，需一条 ADB 指令） ——
-            Text(
-                text = stringResource(R.string.owner_activate_prereq_title),
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = stringResource(R.string.owner_activate_prereq_desc),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            val ownerCommand = activateViewModel.deviceOwnerCommand
-            val cmdDialog = rememberConfirmDialog()
-            val cmdTitle = stringResource(R.string.device_owner_command)
-            val cmdContent = stringResource(R.string.device_owner_command_message, ownerCommand)
-            val copyLabel = stringResource(R.string.copy)
-            val cancelLabel = stringResource(R.string.cancel)
-            val sendLabel = stringResource(R.string.send)
-            val copiedLabel = stringResource(R.string.copied)
-            val shareLabel = stringResource(R.string.share_command)
-            OutlinedButton(
-                onClick = {
-                    scope.launch {
-                        val result = cmdDialog.awaitConfirm(
-                            title = cmdTitle,
-                            content = cmdContent,
-                            markdown = true,
-                            confirm = copyLabel,
-                            dismiss = cancelLabel,
-                            neutral = sendLabel
-                        )
-                        if (result == ConfirmResult.Confirmed) {
-                            if (ClipboardUtil.put(context, ownerCommand)) {
-                                Toast.makeText(context, copiedLabel, Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        if (result == ConfirmResult.Neutral) {
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_TEXT, ownerCommand)
-                            }
-                            shareLauncher.launch(Intent.createChooser(intent, shareLabel))
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Code,
-                    modifier = Modifier
-                        .padding(end = 10.dp)
-                        .size(16.dp),
-                    contentDescription = null
-                )
-                Text(cmdTitle)
-            }
-
-            // —— Step 2：用设备所有者权限开 ADB 并激活 ——
-            Text(
-                text = stringResource(R.string.owner_activate_adb_title),
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.SemiBold
-            )
-            Text(
-                text = stringResource(R.string.owner_activate_adb_desc),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            // 【v2.0.0 版式精简 · 按需求移除】「第 1 步 · 将 Axter 设为设备所有者」整块
+            // （步骤标题 + 说明 + 「查看设备所有者指令」按钮）不再显示。
+            // 保留：卡片标题、描述、状态行（已检测到设备所有者，可以激活）、下方激活按钮。
+            // 【v2.0.0】「第 2 步 · 打开 ADB 并连接」的两行说明文字同样移除，
+            // 激活按钮的显示名由 R.string.owner_activate_start 改为「激活」。
             val failedTemplate = stringResource(R.string.owner_activate_failed, "%s")
             Button(
                 enabled = ownerActive && !activateViewModel.tryActivate,
@@ -1726,7 +1664,13 @@ fun PermissionSections(activateViewModel: ActivateViewModel) {
 // =====================================================================
 
 /**
- * 分区大标题：一个大字 + 一行说明。
+ * 分区大标题：一张卡片（标题 + 可选说明）。
+ *
+ * 【本轮改动 · 卡片式】原来这段是「悬浮在页面上的两行大字」，与下方一排卡片风格不统一，
+ * 用户要求「授权区改卡片式」。现在把标题本身也做成 [ElevatedCard]：
+ *  - 与页面其它卡片同宽、同圆角、同描边（描边由 [ElevatedCard] 包装统一加）；
+ *  - 标题取 `titleLarge` + 主题色，说明取 `bodySmall` + 弱化色；
+ *  - 只改外观，文案资源与调用方式完全不变。
  *
  * @param titleRes 标题文案资源
  * @param descRes  说明文案资源（可选，传 null 则不显示）
@@ -1736,24 +1680,28 @@ fun SectionHeader(
     titleRes: Int,
     descRes: Int? = null
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ElevatedCard(
+        modifier = Modifier.fillMaxWidth()
     ) {
-        Text(
-            text = stringResource(titleRes),
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.primary
-        )
-        if (descRes != null) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             Text(
-                text = stringResource(descRes),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                text = stringResource(titleRes),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
             )
+            if (descRes != null) {
+                Text(
+                    text = stringResource(descRes),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
@@ -3229,7 +3177,7 @@ fun BatteryOptimizationSection() {
                 )
             }
             Text(
-                text = "vivo 的 com.vivo.pem 会把后台应用冻结（D/S 状态），导致 Dhizuku 服务和 Service 无法稳定拉起。请为 AxManager 和 Dhizuku 都开启“忽略电池优化”，避免被系统冻结。",
+                text = "vivo 的 com.vivo.pem 会把后台应用冻结（D/S 状态），导致 Dhizuku 服务和 Service 无法稳定拉起。请为 Axter 和 Dhizuku 都开启“忽略电池优化”，避免被系统冻结。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -3246,7 +3194,7 @@ fun BatteryOptimizationSection() {
                     modifier = Modifier.padding(end = 10.dp).size(16.dp),
                     contentDescription = null
                 )
-                Text(if (selfIgnoring) "AxManager 已忽略电池优化" else "请求忽略 AxManager 电池优化")
+                Text(if (selfIgnoring) "Axter 已忽略电池优化" else "请求忽略 Axter 电池优化")
             }
 
             // Dhizuku

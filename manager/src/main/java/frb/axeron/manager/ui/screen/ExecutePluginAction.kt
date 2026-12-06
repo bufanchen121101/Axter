@@ -19,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Save
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -53,12 +52,10 @@ import com.ramcosta.composedestinations.annotation.RootGraph
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import frb.axeron.api.Axeron
 import frb.axeron.api.AxeronPluginService
-import frb.axeron.api.ai.CommandAnalyzer.AnalyzeResult
 import frb.axeron.api.core.AxeronSettings
 import frb.axeron.api.utils.AnsiFilter
 import frb.axeron.manager.R
 import frb.axeron.manager.ai.AIEngineManager
-import frb.axeron.manager.ai.AIChatService
 import frb.axeron.manager.ui.component.AxSnackBarHost
 import frb.axeron.manager.ui.component.KeyEventBlocker
 import frb.axeron.manager.ui.util.LocalSnackbarHost
@@ -123,10 +120,6 @@ fun ExecutePluginActionScreen(
     val scope = rememberCoroutineScope()
     var text by rememberSaveable { mutableStateOf("") }
     val logContent = rememberSaveable { StringBuilder() }
-
-    // 左上角「AI 分析」按钮状态：把当前输出的指令代码喂给云端 AI，分析是否有危险
-    var aiAnalyzing by rememberSaveable { mutableStateOf(false) }
-    var aiAnalysisReply by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(trustDecision) {
         // 等用户在信任弹窗里做出选择；未选择前不做任何事
@@ -560,40 +553,8 @@ fun ExecutePluginActionScreen(
         topBar = {
             TopBar(
                 isActionRunning = isActionRunning,
-                aiAnalyzing = aiAnalyzing,
                 onBack = dropUnlessResumed {
                     navigator.popBackStack()
-                },
-                onAiAnalyze = {
-                    if (aiAnalyzing) return@TopBar
-                    // 前置校验：云端未配置密钥且本地 AI 未运行（本地推理尚未接入）→ 提示不能用
-                    if (!AIChatService.isCloudConfigured()) {
-                        scope.launch { snackBarHost.showSnackbar("未配置云端密钥且未运行本地 AI，无法使用 AI 分析") }
-                        return@TopBar
-                    }
-                    val cmdText = if (developerOptionsEnabled) logContent.toString() else text
-                    if (cmdText.isBlank()) {
-                        scope.launch { snackBarHost.showSnackbar("暂无可分析的指令") }
-                        return@TopBar
-                    }
-                    aiAnalyzing = true
-                    aiAnalysisReply = null
-                    scope.launch {
-                        val result = AIEngineManager.analyzeViaCloud(cmdText)
-                        aiAnalysisReply = when {
-                            result == null -> "AI 分析失败（网络异常或响应异常）"
-                            else -> {
-                                val riskLabel = when (result.risk) {
-                                    AnalyzeResult.Risk.SAFE -> "安全"
-                                    AnalyzeResult.Risk.LOW -> "低风险"
-                                    AnalyzeResult.Risk.MEDIUM -> "中风险"
-                                    AnalyzeResult.Risk.HIGH -> "高风险"
-                                }
-                                "【AI 分析】风险等级：$riskLabel\n\n${result.summary}"
-                            }
-                        }
-                        aiAnalyzing = false
-                    }
                 },
                 onSave = {
                     if (!isActionRunning) {
@@ -735,51 +696,13 @@ fun ExecutePluginActionScreen(
             }
         )
     }
-
-    // AI 分析结果弹窗（左上角「AI 分析」按钮触发，把当前输出代码喂给云端 AI）
-    val aiReply = aiAnalysisReply
-    if (aiReply != null) {
-        AlertDialog(
-            onDismissRequest = { aiAnalysisReply = null },
-            title = {
-                Text(
-                    text = "AI 分析结果",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    BasicText(
-                        text = aiReply,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = { aiAnalysisReply = null }
-                ) {
-                    Text("关闭")
-                }
-            },
-        )
-    }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TopBar(
     isActionRunning: Boolean,
-    aiAnalyzing: Boolean = false,
     onBack: () -> Unit = {},
-    onAiAnalyze: () -> Unit = {},
     onSave: () -> Unit = {},
 ) {
     TopAppBar(
@@ -791,22 +714,10 @@ private fun TopBar(
             )
         },
         navigationIcon = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(
-                    onClick = onBack,
-                    enabled = !isActionRunning
-                ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null) }
-                IconButton(
-                    onClick = onAiAnalyze,
-                    enabled = !aiAnalyzing
-                ) {
-                    if (aiAnalyzing) {
-                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                    } else {
-                        Icon(Icons.Filled.AutoAwesome, contentDescription = "AI 分析")
-                    }
-                }
-            }
+            IconButton(
+                onClick = onBack,
+                enabled = !isActionRunning
+            ) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null) }
         },
         actions = {
             IconButton(

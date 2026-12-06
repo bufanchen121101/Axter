@@ -24,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import frb.axeron.manager.ui.theme.axDialogEnter
 
 @Composable
 fun MaterialDialog(
@@ -46,6 +47,8 @@ fun MaterialDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(32.dp)
+                // 出现动画：0.92 倍弹性放大 + 淡入。只作用于绘制，不改尺寸与颜色。
+                .axDialogEnter()
         ) {
             Column(
                 modifier = Modifier

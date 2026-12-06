@@ -18,13 +18,45 @@
  * 底栏不可见（如激活页、刷入页等路由）时该值为 0.dp，页面保持原样。
  */
 package frb.axeron.manager.ui.component
-
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Snackbar
+import androidx.compose.material3.SnackbarData
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-
 /**
  * 悬浮底栏在「系统栏之上」占用的高度；底栏不可见时为 0.dp。
  *
- * 仅用于把页内悬浮元素（FAB 等）抬到底栏上方，不要拿它去给页面内容加底部内边距。
+ * 仅用于把页内悬浮元素（FAB、Snackbar 等）抬到底栏上方，不要拿它去给页面内容加底部内边距。
  */
 val LocalBottomBarInset = compositionLocalOf { 0.dp }
+
+/**
+ * 【1.5.0】会避让悬浮底栏的 Snackbar 宿主。
+ *
+ * 背景（用户反馈）：底栏是浮在内容之上的兄弟节点覆盖层，而每个页面自己的 Scaffold
+ * 把 snackbarHost 贴在页面最底部，于是「在特权→软件管理里卸载应用时，下方弹出的
+ * 『用什么权限、什么方式』提示」被胶囊底栏整个盖住，只看得到一条边。
+ *
+ * 做法：把 Snackbar 上抬 [LocalBottomBarInset]（= 底栏在系统栏之上占的高度）。
+ *   · 底栏可见时，提示正好压在胶囊上方；
+ *   · 底栏隐藏的路由（激活页 / 刷入页 / 脚本运行页等）inset 为 0.dp，
+ *     与原来逐像素一致，不影响任何既有布局。
+ *
+ * @param snackbar 自定义内容，缺省为 M3 默认的 [Snackbar]。
+ */
+@Composable
+fun BottomInsetSnackbarHost(
+    hostState: SnackbarHostState,
+    modifier: Modifier = Modifier,
+    snackbar: @Composable (SnackbarData) -> Unit = { Snackbar(it) }
+) {
+    SnackbarHost(
+        hostState = hostState,
+        modifier = modifier.padding(bottom = LocalBottomBarInset.current),
+        snackbar = snackbar
+    )
+}

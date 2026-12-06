@@ -2,7 +2,6 @@ package frb.axeron.manager.ai
 
 import android.util.Log
 import frb.axeron.manager.AxeronApplication.Companion.axeronApp
-import frb.axeron.manager.ai.axkey.AxKeyProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -51,17 +50,13 @@ object AIChatService {
     /**
      * 是否已配置可用的云端对话。
      *
-     * 官方默认 AI（v1.4.0 起走中转站）：可用性取决于「访问密码」是否已构建期注入
-     * （AXKEY_PASS_BLOB，见 manager/build.gradle.kts）；运行期再换取当日动态密钥。
+     * 【1.5.0 协议开源化】免费官方云端 AI 已全部移除：唯一可用来源是用户自己填的
+     * API 配置（网址 + Key）。未配置即视为不可用，不再有任何官方 / 内置兜底。
      */
     fun isCloudConfigured(
+        @Suppress("UNUSED_PARAMETER")
         purpose: AIConfigStore.AiPurpose = AIConfigStore.AiPurpose.GENERAL,
-    ): Boolean {
-        // 与 resolveCloudConfig 严格同口径：只要三级路由里有一级可用就算已配置
-        if (AIConfigStore.useCustomKey && AIConfigStore.hasCustomCloudConfig) return true
-        if (AIConfigStore.useOfficialAi && AIConfigStore.officialAxkeyAvailable) return true
-        return AIConfigStore.builtinAiAvailable
-    }
+    ): Boolean = AIConfigStore.hasCustomCloudConfig
 
     /** 最近一次云端调用的失败原因（用于在 UI 上给出可诊断提示，避免只说"API 有问题"）。 */
     @Volatile
@@ -99,7 +94,7 @@ object AIChatService {
      */
     private const val REASONING_TOTAL_CAP = 24_000
 
-    /** 最近一次请求是否打到官方默认地址（中转站）。调用方据此把用量记到对应桶。 */
+    /** 最近一次请求是否打到官方地址。【1.5.0】聊天链路已无官方路由，恒为 false（仅为统计接口兼容保留）。 */
     var lastOfficial: Boolean = false
         private set
 
@@ -126,47 +121,25 @@ object AIChatService {
     /**
      * 解析当前生效的云端配置（endpoint, apiKey, model, provider）。
      *
-     * 官方默认 AI 开启时：endpoint = 中转站（含隐藏入口前缀）；apiKey = 中转站「当日
-     * 动态密钥」（[AxKeyProvider.ensureKey] 运行期换取；失败时为空串，精确原因见
-     * [AxKeyProvider.lastError]）；model = 用户在「官方模型」弹窗中选择的型号。
-     * 否则返回用户自定义配置。
-     *
-     * 【防静默回退】官方取钥失败时不使用旧密钥/静态密钥兜底，由调用方明确报错。
+     * 【1.5.0 协议开源化】只返回用户自己填的配置：
+     *  - 未配置（网址或 Key 为空）→ 返回全空 Config，由调用方按「配置不完整」明确报错；
+     *  - 已配置 → cloudEndpoint / cloudApiKey / cloudModelName（缺省回退 generalModel）。
+     * 官方中转站与内置 NVIDIA 直连两条免费链路已删除，不存在任何静默兜底。
+     * （官方视觉模型只服务「制作模块左下角识图」，走 [VisionService]，与本函数无关。）
      */
     private suspend fun resolveCloudConfig(
+        @Suppress("UNUSED_PARAMETER")
         purpose: AIConfigStore.AiPurpose = AIConfigStore.AiPurpose.GENERAL,
     ): Config {
-        // 【1.4.1 路由定稿】
-        //  1) 自定义密钥总开关开启且配置齐全 → 全局自定义模型
-        //  2) 否则走官方默认 AI：制作模块用本页所选模型，其他界面用对话页所选模型
-        //  3) 官方不可用 → 内置 NVIDIA 直连兜底
-        if (AIConfigStore.useCustomKey && AIConfigStore.hasCustomCloudConfig) {
-            return Config(
-                endpoint = AIConfigStore.cloudEndpoint.orEmpty(),
-                apiKey = AIConfigStore.cloudApiKey.orEmpty(),
-                model = AIConfigStore.cloudModelName?.takeIf { it.isNotBlank() }
-                    ?: AIConfigStore.generalModel,
-                provider = AIConfigStore.cloudProvider?.takeIf { it.isNotBlank() } ?: "Custom",
-            )
-        }
-        if (AIConfigStore.useOfficialAi && AIConfigStore.officialAxkeyAvailable) {
-            val model = if (purpose == AIConfigStore.AiPurpose.MODULE_DEV) {
-                AIConfigStore.officialModelName
-            } else {
-                AIConfigStore.generalModel
-            }
-            return Config(
-                endpoint = AIConfigStore.OFFICIAL_AI_ENDPOINT,
-                apiKey = AxKeyProvider.ensureKey().orEmpty(),
-                model = model,
-                provider = AIConfigStore.OFFICIAL_AI_PROVIDER,
-            )
+        if (!AIConfigStore.hasCustomCloudConfig) {
+            return Config(endpoint = "", apiKey = "", model = "", provider = "")
         }
         return Config(
-            endpoint = AIConfigStore.BUILTIN_AI_ENDPOINT,
-            apiKey = AIConfigStore.BUILTIN_AI_API_KEY,
-            model = AIConfigStore.generalModel,
-            provider = AIConfigStore.BUILTIN_AI_PROVIDER,
+            endpoint = AIConfigStore.cloudEndpoint.orEmpty(),
+            apiKey = AIConfigStore.cloudApiKey.orEmpty(),
+            model = AIConfigStore.cloudModelName?.takeIf { it.isNotBlank() }
+                ?: AIConfigStore.generalModel,
+            provider = AIConfigStore.cloudProvider?.takeIf { it.isNotBlank() } ?: "Custom",
         )
     }
 
@@ -174,7 +147,8 @@ object AIChatService {
      * 对外暴露「当前真正生效的路由」。
      *
      * 供自己拼 HTTP 请求的调用方（如 [AIEngineManager.analyzeViaCloud]）复用，
-     * 避免各处再写一套「自定义 / 官方 / 内置」判断而与对话链路产生口径分裂。
+     * 避免各处重复写一套判断而与对话链路产生口径分裂。
+     * 【1.5.0】只有「用户自定义 API」一条路由；未配置时各项为空串。
      */
     suspend fun resolveRoute(
         purpose: AIConfigStore.AiPurpose = AIConfigStore.AiPurpose.GENERAL,
@@ -240,7 +214,8 @@ object AIChatService {
         try {
             val cfg = resolveCloudConfig(purpose)
             val endpoint = cfg.endpoint
-            lastOfficial = endpoint == AIConfigStore.OFFICIAL_AI_ENDPOINT
+            // 【1.5.0】官方聊天链路已移除：一律记入「自定义」用量桶
+            lastOfficial = false
             val apiKey = cfg.apiKey
             val model = modelOverride?.takeIf { it.isNotBlank() } ?: cfg.model
             AiTrace.log(
@@ -251,10 +226,6 @@ object AIChatService {
 
             if (endpoint.isBlank() || apiKey.isBlank() || model.isBlank()) {
                 AiTrace.log("once", "配置不完整 endpoint=${endpoint.isNotBlank()} key=${apiKey.isNotBlank()} model=${model.isNotBlank()}")
-                // 制作模块取钥失败时记录精确原因（其余情况维持既有的静默返回 null 的行为）
-                if (endpoint == AIConfigStore.OFFICIAL_AI_ENDPOINT && apiKey.isBlank()) {
-                    Log.e(TAG, "chatOnce 官方密钥不可用：${AxKeyProvider.lastError ?: "未知原因"}")
-                }
                 return@withContext null
             }
 
@@ -297,10 +268,6 @@ object AIChatService {
                     val traceErr = runCatching { resp.peekBody(4096).string() }.getOrNull().orEmpty()
                     AiTrace.log("once", "HTTP ${resp.code} model=$model body=${traceErr.take(400)}")
                     Log.e(TAG, "chatOnce HTTP ${resp.code} model=$model url=${chatCompletionsUrl(endpoint, cfg.provider)}")
-                    // 日钥失效（如服务端轮换）→ 置空本地缓存，下次请求自动重取
-                    if (resp.code == 401 && endpoint == AIConfigStore.OFFICIAL_AI_ENDPOINT) {
-                        AxKeyProvider.invalidate()
-                    }
                     return@withContext null
                 }
                 val json = resp.body?.string() ?: run {
@@ -347,19 +314,13 @@ object AIChatService {
         try {
             val cfg = resolveCloudConfig(purpose)
             val endpoint = cfg.endpoint
-            lastOfficial = endpoint == AIConfigStore.OFFICIAL_AI_ENDPOINT
+            // 【1.5.0】官方聊天链路已移除：一律记入「自定义」用量桶
+            lastOfficial = false
             val apiKey = cfg.apiKey
             val model = modelOverride?.takeIf { it.isNotBlank() } ?: cfg.model
 
             if (endpoint.isBlank() || apiKey.isBlank() || model.isBlank()) {
-                // 官方取钥失败时给出精确原因（网络 / 拒绝）；其余情况维持通用提示
-                return@withContext fail(
-                    if (AIConfigStore.useOfficialAi && apiKey.isBlank()) {
-                        AxKeyProvider.lastError ?: "官方密钥获取失败"
-                    } else {
-                        "云端配置不完整（网址/Key/模型有空项）"
-                    }
-                )
+                return@withContext fail("云端配置不完整（网址 / Key / 模型有空项）")
             }
 
             AiTrace.log(
@@ -370,11 +331,11 @@ object AIChatService {
                     "max=${AIConfigStore.maxMode} imgs=${images.size}"
             )
 
-            // —— 上下文裁剪（修复「官方免费模型只能对话一次」）——
-            // 原因：官方 nemotron 为 reasoning 模型，system 提示词很长，且多轮对话会把
-            // 全部历史（含很长的 AI 回复）原样重发，token 迅速累积，第二轮起极易超限/
-            // 触发服务端限流而失败。这里对官方模型做保守裁剪：短 system + 仅保留最近 N 轮。
-            val isOfficial = endpoint == AIConfigStore.OFFICIAL_AI_ENDPOINT
+            // —— 上下文裁剪 ——
+            // 历史轮数与是否裁剪由用户在「对话设置」里控制（0 = 不裁）；这里不再有
+            // 「官方模型专用」的保守裁剪分支，各用途口径统一。
+            // 【1.5.0】官方聊天链路已移除，isOfficial 恒为 false，仅为下方代码结构保留。
+            val isOfficial = false
             // 【1.5.0】「对话设置 → 系统提示词」已移除，这里不再拼接自定义提示词
             val systemWithExtra = system
             val levelSuffix = if (AIConfigStore.reasoningEnabled) {
@@ -383,7 +344,7 @@ object AIChatService {
                 ""
             }
             val systemWithLevel = systemWithExtra + levelSuffix
-            // 【1.4.2】system 上限由「对话设置 → 上下文与世界」决定（0 = 自动：官方 1200 / 自定义不裁）。
+            // 【1.4.2】system 上限由「对话设置 → 上下文与世界」决定（0 = 不裁）。
             // 关键：不能直接 take()——模块开发提示词的工具协议在末尾，一截就丢工具，
             // 表现为「AI 说没有这个工具 / 可调用工具数量没变化」。
             val systemCapCfg = AIConfigStore.chatSystemChars
@@ -393,7 +354,7 @@ object AIChatService {
             } else {
                 systemWithLevel
             }
-            // 【v1.4.1】历史条数：0 = 自动（官方 6 / 自定义 20），否则用用户设定的值
+            // 【v1.4.1】历史条数：0 = 自动（默认 20），否则用用户设定的值
             val configuredLimit = AIConfigStore.chatHistoryLimit
             val maxHistory = if (configuredLimit > 0) {
                 configuredLimit
@@ -424,13 +385,13 @@ object AIChatService {
             messages.put(JSONObject().put("role", "system").put("content", guidePrefix + systemToSend))
             trimmedHistory.forEach { h ->
                 // 单条历史过长也裁剪，避免 reasoning 模型输入爆炸
-                // 【1.4.2】单条历史上限可调（0 = 自动：官方 2000 / 自定义不裁）
+                // 【1.4.2】单条历史上限可调（0 = 不裁）
                 val itemCapCfg = AIConfigStore.chatHistoryItemChars
                 val itemCap = if (itemCapCfg > 0) itemCapCfg else if (isOfficial) 2000 else 0
                 val content = if (itemCap > 0) h.content.take(itemCap) else h.content
                 messages.put(JSONObject().put("role", h.role).put("content", content))
             }
-            // 【1.4.2】用户输入上限可调（0 = 自动：官方 6000 / 自定义不裁）
+            // 【1.4.2】用户输入上限可调（0 = 不裁）
             val promptCapCfg = AIConfigStore.chatPromptChars
             val promptCap = if (promptCapCfg > 0) promptCapCfg else if (isOfficial) 6000 else 0
             val userText = if (promptCap > 0) prompt.take(promptCap) else prompt
@@ -484,19 +445,16 @@ object AIChatService {
             val extrasWanted = AIConfigStore.reasoningEnabled || AIConfigStore.maxMode ||
                 AIConfigStore.reasoningMaxTokens != null
 
-            // 官方免费服务首响可能很慢（reasoning 模型），用更宽松的超时客户端。
-            // 【v1.4.0 修复 · 「选了模型后发送一直没结果」】
-            // 官方「慢速模型」档（如 kimi-k3）实测每次装载实例约 190~230s，旧的
-            // callTimeout=180s 会在模型还没开始输出时就把请求掐断，表现就是
-            // 「发送了但一直没有回复」。官方模式统一放宽到 300s；自定义 API 保持 180s。
-            val autoTimeout = if (endpoint == AIConfigStore.OFFICIAL_AI_ENDPOINT) 300L else 120L
+            // 【1.5.0】流式请求超时：默认 120s，用户在「对话设置」里指定时优先。
+            // 说明：不同上游首响差异很大（有的一分多钟才开始吐字），可用设置项自行放宽。
+            val autoTimeout = 120L
             // 【1.4.0】用户在「对话设置」里指定了超时则优先（0 = 自动）
-            val officialTimeout = AIConfigStore.chatTimeoutSec
+            val effectiveTimeout = AIConfigStore.chatTimeoutSec
                 .takeIf { it > 0 }?.toLong() ?: autoTimeout
             val client = axeronApp.okhttpClient.newBuilder()
                 .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(officialTimeout, java.util.concurrent.TimeUnit.SECONDS)
-                .callTimeout(officialTimeout, java.util.concurrent.TimeUnit.SECONDS)
+                .readTimeout(effectiveTimeout, java.util.concurrent.TimeUnit.SECONDS)
+                .callTimeout(effectiveTimeout, java.util.concurrent.TimeUnit.SECONDS)
                 .build()
 
             val firstCall = client.newCall(newRequest(buildBody(extrasWanted)))
@@ -515,10 +473,6 @@ object AIChatService {
                 if (!resp.isSuccessful) {
                     val errBody = runCatching { resp.body?.string() }.getOrNull().orEmpty()
                     AiTrace.log("chat", "HTTP ${resp.code}：${errBody.take(400)}")
-                    // 日钥失效（如服务端轮换）→ 置空本地缓存，下次请求自动重取
-                    if (resp.code == 401 && endpoint == AIConfigStore.OFFICIAL_AI_ENDPOINT) {
-                        AxKeyProvider.invalidate()
-                    }
                     return@withContext fail("云端返回 HTTP ${resp.code}：${errBody.take(300)}")
                 }
                 // 【v1.4.1】非流式：整包 JSON 解析。注意 body 只能读一次，

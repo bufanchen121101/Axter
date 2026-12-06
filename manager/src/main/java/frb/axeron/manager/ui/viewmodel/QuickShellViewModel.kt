@@ -243,7 +243,7 @@ class QuickShellViewModel(application: Application) : AndroidViewModel(applicati
         }
         append(
             OutputType.TYPE_THROW,
-            "[blocked] AxManagerD 未激活，且 Dhizuku 未授权，无法执行命令。"
+            "[blocked] Axter 未激活，且 Dhizuku 未授权，无法执行命令。"
         )
     }
 

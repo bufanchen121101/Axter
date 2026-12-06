@@ -31,11 +31,8 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import frb.axeron.manager.ui.component.AppBackgroundLayer
-import frb.axeron.manager.ui.component.LiquidGlassBottomBar
+import frb.axeron.manager.ui.component.CapsuleBottomBar
 import frb.axeron.manager.ui.component.LocalBottomBarInset
-import frb.axeron.manager.ui.glass.Backdrop
-import frb.axeron.manager.ui.glass.layerBackdrop
-import frb.axeron.manager.ui.glass.rememberLayerBackdrop
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Card
@@ -83,6 +80,7 @@ import com.ramcosta.composedestinations.generated.destinations.ExecutePluginActi
 import com.ramcosta.composedestinations.generated.destinations.FlashScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.HomeScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.QuickShellScreenDestination
+import com.ramcosta.composedestinations.generated.destinations.ScriptRunScreenDestination
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import com.ramcosta.composedestinations.navigation.dependency
 import com.ramcosta.composedestinations.utils.isRouteOnBackStackAsState
@@ -94,7 +92,11 @@ import frb.axeron.manager.features.keepalive.KeepAliveService
 import frb.axeron.manager.ui.navigation.BottomBarDestination
 import frb.axeron.manager.ui.screen.FlashIt
 import frb.axeron.manager.ui.theme.AxManagerTheme
+import frb.axeron.manager.owner.LockscreenOrganization
+import frb.axeron.manager.ui.glass.layerBackdrop
+import frb.axeron.manager.ui.glass.rememberLayerBackdrop
 import frb.axeron.manager.ui.theme.LocalBackgroundImage
+import frb.axeron.manager.ui.theme.LocalGlassBackdrop
 import frb.axeron.manager.ui.util.LocalSnackbarHost
 import frb.axeron.manager.ui.theme.LiquidGlassParams
 import frb.axeron.manager.ui.theme.LiquidGlassSettings
@@ -106,6 +108,8 @@ import frb.axeron.manager.ui.viewmodel.PrivilegeViewModel
 import frb.axeron.manager.ui.viewmodel.SettingsViewModel
 import frb.axeron.manager.ui.viewmodel.ViewModelGlobal
 import frb.axeron.server.PluginInstaller
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class AxActivity : ComponentActivity() {
 
@@ -175,9 +179,8 @@ class AxActivity : ComponentActivity() {
         val navigator = navController.rememberDestinationsNavigator()
         val currentDestination = navController.currentBackStackEntryAsState().value?.destination
 
-        // 液态毛玻璃：内容层作为背板（backdrop），底栏对它做「采样 + 折射 + 磨砂」
-        // （这是参考项目 Kyant0/AndroidLiquidGlass 的做法：图层录制 GraphicsLayer → drawBackdrop 采样）
-        val contentBackdrop = rememberLayerBackdrop()
+        // 【1.5.0】底边栏美化已改为纯色悬浮胶囊（见 ui/component/CapsuleBottomBar.kt），
+        // 底栏不再采样内容层，因此这里也不再录制背板图层（原来每帧多录一层离屏图层）。
         // 液态玻璃开关（响应式）：监听偏好变化，设置页一拨开关这里立刻重组
         var glassEnabled by remember { mutableStateOf(LiquidGlassSettings.isEnabled(context)) }
         val isDark = isSystemInDarkTheme()
@@ -258,6 +261,22 @@ class AxActivity : ComponentActivity() {
             intentState = null
         }
 
+        // 【1.5.0 · 锁屏组织名称自检】每次打开软件都校验一次：
+        // 系统里当前生效的组织名若与用户设定（设置页保存的名称）不一致，就自动写回设定值。
+        // 详见 LockscreenOrganization.ensureSynced 的注释。
+        // 放 IO 线程：getOrganizationName / setOrganizationName 都是跨进程 binder 调用。
+        LaunchedEffect(Unit) {
+            withContext(Dispatchers.IO) {
+                runCatching { LockscreenOrganization.ensureSynced(context) }
+                    .onSuccess { r ->
+                        if (r != null) {
+                            Log.i("AxActivity", "org name resynced: ${r.second}")
+                        }
+                    }
+                    .onFailure { Log.w("AxActivity", "org name resync failed", it) }
+            }
+        }
+
         LaunchedEffect(axeronInfo) {
             if (axeronInfo.isRunning()) {
                 pluginViewModel.fetchModuleList()
@@ -280,6 +299,7 @@ class AxActivity : ComponentActivity() {
             ActivateScreenDestination.route -> false // Hide for Activate
             FlashScreenDestination.route -> false // Hide for Flash
             ExecutePluginActionScreenDestination.route -> false // Hide for ExecutePluginAction
+            ScriptRunScreenDestination.route -> false // Hide for 脚本全屏运行页
             EnablePluginScreenDestination.route -> false // Hide for EnablePlugin
             else -> true
         }
@@ -301,17 +321,26 @@ class AxActivity : ComponentActivity() {
             if (!showBottomBar) bottomBarOverlayHeight = 0.dp
         }
 
+        // 【卡片毛玻璃】只有「自定义背景」开启且确实有背景图时，才把背景层录成可采样图层；
+        // 关闭时 cardBackdrop 为 null，卡片完全走原来的实色渲染（外观逐像素不变）。
+        val backgroundParams = LocalBackgroundImage.current
+        val backdropLayer = rememberLayerBackdrop()
+        val cardBackdrop = if (backgroundParams.enabled && !backgroundParams.path.isNullOrEmpty()) {
+            backdropLayer
+        } else {
+            null
+        }
+
         Box(modifier = Modifier.fillMaxSize()) {
-            // ⚠️ 关键：背板（内容层）必须是底栏的「兄弟节点」，不能是祖先节点。
-            // 底栏从这张录制图层里采样用户看到的内容（含自定义背景图），再按形状折射/虚化。
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .layerBackdrop(contentBackdrop)
-            ) {
+            // 内容层（自定义背景 + 各页面）
+            Box(modifier = Modifier.fillMaxSize()) {
                 // 自定义背景：画在内容层最底部（默认关闭时本调用直接返回，不做任何事）。
-                // 放在背板录制范围内 → 底栏玻璃能对背景图做真实的折射与磨砂采样。
-                AppBackgroundLayer(LocalBackgroundImage.current)
+                // 开启时额外挂 layerBackdrop：把「背景图 + 色罩」录进 graphicsLayer，
+                // 供上面的卡片做毛玻璃采样（不改变本层的显示内容）。
+                AppBackgroundLayer(
+                    params = backgroundParams,
+                    modifier = if (cardBackdrop != null) Modifier.layerBackdrop(backdropLayer) else Modifier,
+                )
 
                 Scaffold(
                     contentWindowInsets = WindowInsets()
@@ -319,6 +348,8 @@ class AxActivity : ComponentActivity() {
                     CompositionLocalProvider(
                         LocalSnackbarHost provides snackBarHostState,
                         LocalLiquidGlass provides glassParams,
+                        // 卡片毛玻璃的采样源：为 null（未开启自定义背景）时卡片不加任何额外绘制
+                        LocalGlassBackdrop provides cardBackdrop,
                         // 悬浮底栏在系统栏之上占的高度：页内悬浮入口（FAB）靠它抬到底栏上方
                         LocalBottomBarInset provides bottomBarInset,
                     ) {
@@ -416,7 +447,6 @@ class AxActivity : ComponentActivity() {
                     .navigationBarsPadding()
             ) {
                 BottomBar(
-                    contentBackdrop,
                     glassParams,
                     navController,
                     navigator,
@@ -430,16 +460,16 @@ class AxActivity : ComponentActivity() {
 
     @Composable
     fun BottomBar(
-        backdrop: Backdrop,
         glass: LiquidGlassParams,
         navController: NavHostController,
         navigator: DestinationsNavigator,
         axeronServerInfo: AxeronInfo,
         moduleUpdateCount: Int
     ) {
-        // 液态毛玻璃底栏：开启时走 ui/component/LiquidGlassBottomBar.kt（真·背板采样 + 折射 + 磨砂），
-        // 关闭时完全回退到原来的 Material Card 样式。
-        // 注意：backdrop / glass 必须由调用方显式传入——BottomBar 位于 CompositionLocalProvider 作用域之外，
+        // 底边栏美化开关（设置 → 主题设置 → 底边栏美化）：
+        //   开启 → 走 ui/component/CapsuleBottomBar.kt 的悬浮胶囊样式（纯色，无液态玻璃）；
+        //   关闭 → 完全回退到原来的 Material Card 样式。
+        // 注意：glass 必须由调用方显式传入——BottomBar 位于 CompositionLocalProvider 作用域之外，
         // 若在此读 LocalLiquidGlass.current 会永远拿到默认值（enabled=false），导致开关无效。
         val barShapeFallback = RoundedCornerShape(topStart = 15.dp, topEnd = 15.dp)
 
@@ -489,9 +519,9 @@ class AxActivity : ComponentActivity() {
         }
 
         if (glass.enabled && tabCount > 0) {
-            // 液态毛玻璃底栏（真·背板采样 + 折射 + 磨砂，实现见 ui/component/LiquidGlassBottomBar.kt）
-            LiquidGlassBottomBar(
-                backdrop = backdrop,
+            // 悬浮胶囊底栏（纯色、无液态玻璃，实现见 ui/component/CapsuleBottomBar.kt）；
+            // 交互动画沿用同一套弹簧状态机：选中胶囊在两个图标之间弹出式滑动。
+            CapsuleBottomBar(
                 destinations = visibleDestinations,
                 selectedIndex = selectedIndex,
                 moduleUpdateCount = moduleUpdateCount,
@@ -511,8 +541,8 @@ class AxActivity : ComponentActivity() {
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    // Metric 风格：悬浮胶囊 —— 左右留边距 + 底部留间距，不贴屏幕边缘
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    // 悬浮胶囊：左右留边距 + 底部留间距，不贴屏幕边缘（边距按设计稿收紧到 12dp）
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
             )
         } else if (glass.enabled) {
             // 无可见 tab（Axeron 未运行等）时回退到普通样式

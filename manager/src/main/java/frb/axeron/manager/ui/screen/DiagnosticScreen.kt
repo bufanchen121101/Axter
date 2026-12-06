@@ -70,25 +70,21 @@ fun DiagnosticScreen(navigator: DestinationsNavigator) {
     fun buildDiagnostics(): String {
         val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
         val isDeviceOwner = dpm?.isDeviceOwnerApp(context.packageName) == true
-        val route = when {
-            AIConfigStore.useCustomKey && AIConfigStore.hasCustomCloudConfig ->
-                "自定义 API（全局，${AIConfigStore.cloudModelName.orEmpty()}）"
-            AIConfigStore.useOfficialAi && AIConfigStore.officialAxkeyAvailable ->
-                "官方默认 AI（其他界面 ${AIConfigStore.modelDisplayName(AIConfigStore.generalModel)}）"
-            AIConfigStore.builtinAiAvailable ->
-                "内置 NVIDIA (${AIConfigStore.modelDisplayName(AIConfigStore.generalModel)})"
-            else -> "不可用"
-        }
+        val route = if (AIConfigStore.hasCustomCloudConfig) {
+                "自定义 API（${AIConfigStore.cloudModelName.orEmpty()}）"
+            } else {
+                "未配置"
+            }
         return buildString {
-            appendLine("==== AxManagerD 诊断信息 ====")
+            appendLine("==== Axter 诊断信息 ====")
             appendLine("版本：${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
             appendLine("包名：${context.packageName}")
             appendLine("系统：Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})")
             appendLine("机型：${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("设备所有者：${if (isDeviceOwner) "是" else "否"}")
             appendLine(
-                "制作模块中转站：" +
-                    if (AIConfigStore.officialAxkeyAvailable) "可尝试连接" else "未注入访问密码"
+                "官方识图（nemotron）：" +
+                    if (AIConfigStore.officialVisionRouteAvailable) "可尝试连接" else "未注入访问口令"
             )
             appendLine("通用 AI 路由：$route")
             appendLine(
@@ -148,7 +144,7 @@ fun DiagnosticScreen(navigator: DestinationsNavigator) {
                 Button(onClick = {
                     val text = buildDiagnostics()
                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("AxManagerD 诊断信息", text))
+                    cm?.setPrimaryClip(ClipData.newPlainText("Axter 诊断信息", text))
                     scope.launch { snackbar.showSnackbar("诊断信息已复制") }
                 }) {
                     Text("复制诊断信息")

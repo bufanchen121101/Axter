@@ -33,8 +33,11 @@ import frb.axeron.manager.owner.DeviceOwnerState
 import frb.axeron.manager.owner.NewPermissionPaths
 import frb.axeron.manager.owner.DpDoDirectActivation
 import frb.axeron.manager.owner.DpDoEscalation
+import frb.axeron.manager.features.script.ScriptBootRunner
 // 【v1.4.1】root 通道工具：绕开被覆写成 "sh axrun || su" 的 libsu 默认 builder。
 import frb.axeron.manager.util.RootLauncher
+// 【v2.0.0】Root 管理器识别 / 检测 / 申请（Magisk / KernelSU / APatch）。
+import frb.axeron.manager.util.RootManager
 // 【v1.3.1】原版 Shizuku 通道修复：主动拉取 binder（详见该类文档）。
 import frb.axeron.manager.shizuku.ShizukuBinderPuller
 import frb.axeron.manager.adb.AdbStarter.stopTcp
@@ -76,6 +79,12 @@ class ActivateViewModel : ViewModel() {
         const val ACTIVATE_SUCCESS = 1
 
         /**
+         * 【v2.0.0】设备上根本没有任何 root 痕迹（没 su、没管理器）——
+         * 与 [ACTIVATE_FAILED]（有 root 但执行启动失败）区分开，UI 可以给出不同提示。
+         */
+        const val ACTIVATE_NO_ROOT = -2
+
+        /**
          * 【v1.4.9 闪退修复】提权日志的字符上限。
          *
          * 取 24 KB：远小于 Binder 1MB 上限，也远小于崩溃日志里出事的 531KB 单条目；
@@ -96,9 +105,42 @@ class ActivateViewModel : ViewModel() {
         ActivateStatus.Disable
     })
         private set
-
     var axeronInfo by mutableStateOf(AxeronInfo())
         private set
+
+    /**
+     * 【本次需求 ·「运行中」卡片右上角箭头 → 激活页】主动查看标记。
+     *
+     * 标记「这一次进入激活页是用户主动点进来看的」，而不是激活流程自动跳回来的。
+     *
+     * 背景：[frb.axeron.manager.ui.screen.ActivateScreen] 里有一段
+     * 「服务已在运行 → 立刻 popBackStack()」的自动返回逻辑，它保证的是
+     * 「从主页点激活 → 成功后自动回主页」的体验；但对「主动进来看一眼」是灾难：
+     * 页面刚渲染完（axeronInfo 的异步刷新完成）就会被立刻弹回，
+     * 观感正是「刚进入激活页两秒就自动退出」。
+     *
+     * 这里用一次性标记区分两种进入方式，**不新增任何导航参数**，
+     * 因此不影响 compose-destinations 生成的路由，也不会牵扯 navArgs 序列化。
+     */
+    private var manualOpenFlag = false
+
+    /** 主页箭头点击时调用：声明下一次进入激活页属于「主动查看」。 */
+    fun markManualOpen() {
+        manualOpenFlag = true
+    }
+
+    /**
+     * 读取并清除一次性标记（只有第一个读取者拿到 true）。
+     *
+     * 界面侧用 `rememberSaveable` 缓存读取结果，避免旋转重建后重读成 false
+     * 又被自动返回逻辑弹回。
+     */
+    fun consumeManualOpen(): Boolean {
+        val v = manualOpenFlag
+        manualOpenFlag = false
+        return v
+    }
+
 
     var isShizukuActive by mutableStateOf(checkShizukuRealPermission())
         private set
@@ -222,6 +264,16 @@ class ActivateViewModel : ViewModel() {
         private set
 
     /**
+     * 【v2.0.0 · Root 接入】当前 Root 的完整状态快照：
+     * 权限状态（未检测 / 无 root / 有 root未授权 / 已授权）+ 管理器方案 + 版本。
+     *
+     * 与 [isRootActive] 的分工：本字段用于**展示**（激活页 Root 卡片、授权区状态行），
+     * [isRootActive] 继续作为「是否已完全激活」的判据之一，两者由同一处刷新同步。
+     */
+    var rootStatus by mutableStateOf(RootManager.Status())
+        private set
+
+    /**
      * 是否已「完全激活」——即至少具备 shizuku / dhizuku(Device Owner) / root / DP Role / WS 中的任一种高级权限。
      * 若皆无，则为 false，用于在首页权限状态卡中展示。
      *
@@ -233,17 +285,55 @@ class ActivateViewModel : ViewModel() {
         get() = isShizukuActive || isDhizukuGranted || isDeviceOwner || isProfileOwner || isRootActive ||
                 isDpGranted || isWsGranted
 
-    /** 刷新 root 权限状态。安全获取 shell，libsu 未初始化或无 root 时返回 false，不抛异常。 */
+    /**
+     * 【v2.0.0 重写】刷新 root 状态 —— **无副作用**，不会让 root 管理器弹窗。
+     *
+     * 旧实现用 `Shell.getShell().isRoot`：本项目的 libsu builder 被覆写成
+     * `sh -c "sh <axrun 脚本> || su"`，只要 axrun 跑得起来就拿不到 root 身份，
+     * 于是「既装 Shizuku 又有 root」的设备 `isRoot` 恒为 false（同一问题见 [startRoot] 注释）。
+     *
+     * 现在先用 [RootManager.probe] 查「设备有没有 root 痕迹」（管理器包名 / su 二进进制 /
+     * 数据目录，全部只读文件与 PackageManager，不执行 su）。
+     *  - 检测不到任何痕迹 → 状态置 NO_ROOT，[isRootActive] 归 false；
+     *  - 检测到痕迹且此前已确认授权过 → 保留 GRANTED，避免每次进页面都重新弹窗；
+     *  - 检测到痕迹但尚未确认 → 状态置 NOT_GRANTED，等用户点「申请」再走真正的 su 调用。
+     */
     fun refreshRootState() {
         viewModelScope.launch(Dispatchers.IO) {
-            val rooted = runCatching {
-                val shell = Shell.getShell()
-                shell.isRoot
-            }.getOrDefault(false)
+            val probed = RootManager.probe(AxeronApplication.axeronApp)
             viewModelScope.launch(Dispatchers.Main) {
-                isRootActive = rooted
+                rootStatus = when {
+                    // 之前已经确认授权过，且设备仍有 root 痕迹 —— 保持已授权
+                    isRootActive && probed.hasRoot -> rootStatus.copy(
+                        state = RootManager.State.GRANTED,
+                        kind = rootStatus.kind.takeIf { it != RootManager.Kind.NONE } ?: probed.kind,
+                        mode = rootStatus.mode.takeIf { it != RootManager.WorkMode.NONE } ?: probed.mode,
+                    )
+                    // 否则以本次探测结果为准（NO_ROOT / NOT_GRANTED）
+                    else -> probed
+                }
+                isRootActive = rootStatus.isGranted
             }
         }
+    }
+
+    /**
+     * 【v2.0.0 新增】申请 root 权限（**有副作用**，会由管理器弹窗）。
+     *
+     * 只有用户主动点「申请 Root 权限」或「用 Root 激活」时才调用，
+     * 避免每次进激活页都弹一次窗。
+     *
+     * 已授权的情况下管理器一般静默放行，所以本方法也可当作「精确复核」使用。
+     *
+     * @return 申请后的最新状态；调用方可直接看 [RootManager.Status.isGranted]
+     */
+    suspend fun requestRootPermission(): RootManager.Status = withContext(Dispatchers.IO) {
+        val status = RootManager.request()
+        withContext(Dispatchers.Main) {
+            rootStatus = status
+            isRootActive = status.isGranted
+        }
+        status
     }
 
     /** 刷新 Device Owner / Profile Owner 状态。 */
@@ -363,15 +453,22 @@ class ActivateViewModel : ViewModel() {
         refreshOwnerState()
         isShizukuActive = checkShizukuRealPermission()
         viewModelScope.launch(Dispatchers.IO) {
-            val rooted = runCatching {
-                val shell = Shell.getShell()
-                shell.isRoot
-            }.getOrDefault(false)
+            // 【v2.0.0】root 状态改用无副作用的 probe（见 refreshRootState 的注释）：
+            // 这里原本用 Shell.getShell().isRoot，在「Shizuku + root 共存」的设备上恒为 false。
+            val probed = RootManager.probe(AxeronApplication.axeronApp)
             // 【v1.2.0】一并刷新 DP / WS 新权限状态，保证「用 DP 激活」时主页权限状态正确显示。
             // 该调用走 Shizuku 查询；Shizuku 不可用时内部会保持原值，不会误报。
             runCatching { refreshNewPermissionState() }
             viewModelScope.launch(Dispatchers.Main) {
-                isRootActive = rooted
+                rootStatus = when {
+                    isRootActive && probed.hasRoot -> rootStatus.copy(
+                        state = RootManager.State.GRANTED,
+                        kind = rootStatus.kind.takeIf { it != RootManager.Kind.NONE } ?: probed.kind,
+                        mode = rootStatus.mode.takeIf { it != RootManager.WorkMode.NONE } ?: probed.mode,
+                    )
+                    else -> probed
+                }
+                isRootActive = rootStatus.isGranted
             }
         }
     }
@@ -441,6 +538,18 @@ class ActivateViewModel : ViewModel() {
                     "AxManagerBinder",
                     "awaitRunning 超时：binder=" + Axeron.pingBinder() + "，Axeron 服务未就绪"
                 )
+            }
+        }
+
+        // 激活完成：跑一遍勾了「激活时运行」的脚本模块。
+        // 异步执行（内部自带协程与就绪延时），不会拖慢这里的跳转。
+        // 走到这里说明本次激活真的把服务拉起来了；进函数时就已在 Running 的
+        // 重复激活会在上面提前 return，不会重复跑。
+        if (activateStatus is ActivateStatus.Running) {
+            runCatching {
+                ScriptBootRunner.runAllOnActivated(AxeronApplication.axeronApp)
+            }.onFailure {
+                Log.w("AxManagerBinder", "auto-run scripts failed: ${it.message}")
             }
         }
     }
@@ -582,6 +691,10 @@ class ActivateViewModel : ViewModel() {
             runCatching { Shell.getCachedShell()?.close() }
             val ok = RootLauncher.run(Starter.internalCommand)
             if (ok) {
+                // 【Root 接入】刚确认过 root 可用：写入进程内授权缓存，
+                // 让 PrivilegeRouter / PrivilegedShell 立刻把执行通道切到 root，
+                // 无需等 server 起来后再探测一次。
+                RootManager.markGranted(true)
                 AxeronSettings.setLastLaunchMode(AxeronSettings.LaunchMethod.ROOT)
                 ACTIVATE_SUCCESS
             } else {
@@ -591,6 +704,42 @@ class ActivateViewModel : ViewModel() {
             it.printStackTrace()
             ACTIVATE_FAILED
         }
+    }
+
+    /**
+     * 【v2.0.0 新增】「用 Root 激活」的完整入口 —— **先检查、没有才申请**。
+     *
+     * 旧行为：点按钮直接 [startRoot]，内部无条件 `su -c`，
+     * 于是没 root 的设备也只能看到一句「启动失败」，分不清是没 root 还是被拒绝。
+     *
+     * 新行为（按需求）：
+     *  1. [RootManager.probe] 只读检查 —— 设备连 root 痕迹都没有 → 直接返回 [ACTIVATE_NO_ROOT]，
+     *     **不弹授权窗**、不启动服务；
+     *  2. 有 root 但当前未授权 → [RootManager.request] 申请权限（由管理器弹窗），
+     *     用户拒绝 → 返回 [ACTIVATE_FAILED] 并保持未授权状态；
+     *  3. 已授权（或刚刚申请成功）→ 直接走原有 [startRoot] 启动服务。
+     *
+     * @return [ACTIVATE_SUCCESS] / [ACTIVATE_FAILED] / [ACTIVATE_PROCESS] / [ACTIVATE_NO_ROOT]
+     */
+    suspend fun startRootSmart(): Int {
+        // ① 只读探测：设备到底有没有 root 能力
+        val probed = withContext(Dispatchers.IO) {
+            RootManager.probe(AxeronApplication.axeronApp)
+        }
+        if (!probed.hasRoot) {
+            withContext(Dispatchers.Main) {
+                rootStatus = probed
+                isRootActive = false
+            }
+            return ACTIVATE_NO_ROOT
+        }
+        // ② 未授权则申请（已授权时管理器静默放行，不会弹窗）
+        if (rootStatus.state != RootManager.State.GRANTED && !isRootActive) {
+            val granted = requestRootPermission()
+            if (!granted.isGranted) return ACTIVATE_FAILED
+        }
+        // ③ 授权就绪 → 启动
+        return startRoot()
     }
 
     @RequiresApi(Build.VERSION_CODES.R)

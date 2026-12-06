@@ -16,6 +16,8 @@ import frb.axeron.manager.owner.DeviceOwnerPrivilege
 import frb.axeron.manager.owner.DeviceOwnerState
 import frb.axeron.manager.owner.NewPermissionPaths
 import frb.axeron.manager.ui.util.HanziToPinyin
+import frb.axeron.manager.util.InstalledApps
+import frb.axeron.manager.util.PrivilegeRouter
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -126,20 +128,35 @@ class AppManageViewModel : ViewModel() {
     fun loadApps() {
         viewModelScope.launch {
             loading = true
-            val context = AxeronApplication.axeronApp
-            val list = withContext(Dispatchers.IO) { queryApps(context, showSystemApps) }
-            apps = list
-            loading = false
+            try {
+                val context = AxeronApplication.axeronApp
+                val list = withContext(Dispatchers.IO) { queryApps(context, showSystemApps) }
+                apps = list
+            } catch (t: Throwable) {
+                // 【修复】查询抛异常时旧实现会让 loading 永久停在 true，
+                // 页面从此一直显示「加载中」且下拉刷新无效。这里保证一定会复位。
+                AxeronRuntimeLog.w("AppManage", "loadApps failed: ${t.message}")
+            } finally {
+                loading = false
+            }
         }
     }
 
     private fun queryApps(context: Context, includeSystem: Boolean): List<ManagedApp> {
         val pm = context.packageManager
-        val flags = PackageManager.GET_META_DATA
+        // 【与「特权页」同一枚举口径】参考项目 OwnDroid 的 getInstalledAppsFlags：
+        // 隐藏包 / 已卸载但保留数据的包只有带 MATCH_UNINSTALLED_PACKAGES 才会列出，
+        // 被停用的组件要靠 MATCH_DISABLED_COMPONENTS 才不被过滤。
+        // 旧实现传的是 GET_META_DATA —— 那是「要读组件 meta-data」的意思，
+        // 和「能不能列出包」毫无关系，等于什么都没放宽。
+        val flags = InstalledApps.flags
         val infos = runCatching {
             pm.getInstalledApplications(flags)
         }.getOrDefault(emptyList())
         return infos.asSequence()
+            // 枚举口径放宽后，「卸载后留下数据」的包也会被列出来。
+            // 软件管理页要做的是对**已安装**的 App 操作，残留壳直接排掉。
+            .filter { InstalledApps.isInstalled(it) }
             .filter { info ->
                 includeSystem || (info.flags and ApplicationInfo.FLAG_SYSTEM) == 0
             }
@@ -210,14 +227,15 @@ class AppManageViewModel : ViewModel() {
                 hasDp = privilege.hasDp,
                 hasShell = privilege.hasShell,
                 hasLocalDpm = hasLocalDpm,
+                hasRoot = privilege.hasRoot,
             )
 
             AxeronRuntimeLog.section("app manage")
             AxeronRuntimeLog.i(
                 "AppManage",
                 "action=${AppManageRouter.actionLabel(action)} pkg=$pkg " +
-                        "privilege(do=${privilege.hasDo},po=${privilege.hasPo}," +
-                        "dp=${privilege.hasDp},shell=${privilege.hasShell}) " +
+                        "privilege(root=${privilege.hasRoot},do=${privilege.hasDo}," +
+                        "po=${privilege.hasPo},dp=${privilege.hasDp},shell=${privilege.hasShell}) " +
                         "hasLocalDpm=$hasLocalDpm " +
                         "tiers=${plans.joinToString(",") { AppManageRouter.levelLabel(it.level) }}"
             )
@@ -227,7 +245,7 @@ class AppManageViewModel : ViewModel() {
                 // Android 14+ 启用 Device Policy Engine 后，DP Role 持有者凭
                 // MANAGE_DEVICE_POLICY_* 权限族亦可直接执行（见 DeviceOwnerPrivilege）。
                 val reason = buildString {
-                    append("无可用权限：请先激活「设备所有者(DO) / 资料所有者(PO) / DP Role」之一，")
+                    append("无可用权限：请先授予 Root，或激活「设备所有者(DO) / 资料所有者(PO) / DP Role」之一，")
                     append("或开启「Shizuku(ADB shell)」通道")
                 }
                 AxeronRuntimeLog.w("AppManage", "不可用：$reason")
@@ -238,6 +256,9 @@ class AppManageViewModel : ViewModel() {
 
             var usedPlan: AppManagePlan? = null
             var lastError: String? = null
+            // 【v1.5.0】逐档失败原因累积。旧实现只保留最后一条，最终文案变成
+            // 「挂起失败：档位[Shizuku(ADB)]…」，用户只能看到 ADB，看不到 DO 为什么没用上。
+            val notes = ArrayList<String>(3)
             try {
                 // 逐档尝试：从能力最强的 DO 开始，一旦「真生效」立即停止。
                 for (plan in plans) {
@@ -249,6 +270,15 @@ class AppManageViewModel : ViewModel() {
                             when {
                                 plan.method == AppManageMethod.LOCAL_DPM && plan.localAction != null ->
                                     execLocalDpm(plan.localAction, pkg)
+                                // 【Root 接入】root 档：直接 su -c，身份 uid 0
+                                // 【v1.5.1】强制卸载在 root 身份下走「彻底移除」：
+                                // 除当前用户移除，还会清理残留并写入 systemless 屏蔽。
+                                plan.level == AppManagePrivilegeLevel.ROOT &&
+                                        action == AppManageAction.FORCE_UNINSTALL &&
+                                        PrivilegeRouter.channel() == PrivilegeRouter.Channel.ROOT ->
+                                    execRootPurge(pkg)
+                                plan.level == AppManagePrivilegeLevel.ROOT && plan.shellCommand != null ->
+                                    execAsRoot(plan.shellCommand!!)
                                 plan.available && plan.shellCommand != null ->
                                     exec(plan.shellCommand)
                                 else -> Result.failure(IllegalStateException("该档位无可用实现"))
@@ -259,6 +289,7 @@ class AppManageViewModel : ViewModel() {
                     }
                     if (output.isFailure) {
                         lastError = output.exceptionOrNull()?.message ?: "未知错误"
+                        notes += "$label：$lastError"
                         AxeronRuntimeLog.w("AppManage", "档位[$label]执行失败：$lastError → 降档重试")
                         continue
                     }
@@ -270,6 +301,7 @@ class AppManageViewModel : ViewModel() {
                     }.getOrNull()
                     if (verified == false) {
                         lastError = "档位[$label]报告成功但校验未生效"
+                        notes += "$label：报告成功但校验未生效"
                         AxeronRuntimeLog.w("AppManage", "$lastError → 降档重试")
                         continue
                     }
@@ -283,9 +315,20 @@ class AppManageViewModel : ViewModel() {
                 }
 
                 lastResult = if (usedPlan != null) {
-                    "已${AppManageRouter.actionLabel(action)}（${AppManageRouter.levelLabel(usedPlan.level)}）"
+                    val head = "已${AppManageRouter.actionLabel(action)}（${AppManageRouter.levelLabel(usedPlan.level)}）"
+                    // 【v1.5.0】只有「没走到最高档」时补一句原因，正常路径文案不变。
+                    val top = plans.firstOrNull()
+                    if (top != null && top.level != usedPlan.level && notes.isNotEmpty()) {
+                        head + "｜高权限档未生效：" + notes.joinToString("；")
+                    } else {
+                        head
+                    }
                 } else {
-                    "${AppManageRouter.actionLabel(action)}失败：${lastError ?: "所有权限档位均未生效"}"
+                    // 失败时把每一档的原因都带出来（截断防爆屏），
+                    // 不再只留最后一档，避免「有 DO 却只看到 ADB」的误导。
+                    val detail = notes.joinToString("；").take(220)
+                        .ifBlank { lastError ?: "所有权限档位均未生效" }
+                    "${AppManageRouter.actionLabel(action)}失败：$detail"
                 }
                 AxeronRuntimeLog.i("AppManage", "结果：${lastResult}")
             } finally {
@@ -320,6 +363,44 @@ class AppManageViewModel : ViewModel() {
             output.trim()
         }
     }
+
+    /**
+     * 【Root 接入】以 **root（uid 0）** 执行命令：走 `su -c`，不经 server、不经 Shizuku。
+     *
+     * 为什么单独一条：root 档不能复用 [exec]——它内部是 Axeron server，
+     * 而 server 的身份取决于「谁拉起的它」（可能是 2000）。
+     * 用户在激活页选了 root 激活，就应该以 root 执行，故这里直连 `su`。
+     */
+    private suspend fun execAsRoot(command: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val r = PrivilegeRouter.execAsRoot(command, timeoutMs = 30_000L)
+            if (!r.ok) {
+                throw IllegalStateException(
+                    r.err.trim().ifBlank { r.out.trim() }
+                        .ifBlank { "root 命令执行失败 (exit=${r.code})" }
+                )
+            }
+            r.out.trim()
+        }
+    }
+
+    /**
+     * 【v1.5.1】root 身份下的强制卸载：委托给 [AppExtraOps.uninstall] 的彻底移除链路。
+     *
+     * 与 [execAsRoot] 的区别：不只是发一条 `pm uninstall`，还会
+     * ①清残留数据、②全用户禁用、③在 Magisk/KernelSU 环境写入 systemless
+     * 屏蔽（重启后预装 APK 从系统消失），并把真实结果如实回显。
+     */
+    private suspend fun execRootPurge(pkg: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            val context = AxeronApplication.axeronApp
+            val outcome = AppExtraOps.uninstall(context, pkg, systemMode = true)
+            if (outcome.ok) {
+                Result.success(outcome.message)
+            } else {
+                Result.failure(IllegalStateException(outcome.message))
+            }
+        }
 
     /**
      * 以 **Axeron/Shizuku shell 身份**执行命令。
@@ -401,16 +482,43 @@ class AppManageViewModel : ViewModel() {
      */
     private suspend fun execViaSelf(command: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val process = Runtime.getRuntime().exec(arrayOf("sh", "-c", command))
-            val out = process.inputStream.bufferedReader().use { it.readText() }
-            val err = process.errorStream.bufferedReader().use { it.readText() }
-            process.waitFor()
-            if (process.exitValue() != 0) {
-                val msg = err.trim().ifBlank { out.trim() }
-                    .ifBlank { "命令执行失败 (exit=${process.exitValue()})" }
-                throw IllegalStateException(msg)
+            // 【修复 · 读流顺序死锁 + 没有超时】
+            // 旧实现是「先把 stdout 读到 EOF，再读 stderr」：子进程的 stderr 写满管道缓冲
+            // （约 64KB）后会阻塞在写操作上，stdout 因此永远等不到 EOF —— 这个协程会永久挂住，
+            // 而它又没有超时，表现为「点了挂起/冻结后一直转圈，再也不返回」。
+            // 现在合并两路输出、用独立线程读流，并用 waitFor 加 30 秒硬超时。
+            val process = ProcessBuilder("/system/bin/sh", "-c", command)
+                .redirectErrorStream(true)
+                .start()
+            val buffer = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().use { br ->
+                        val chunk = CharArray(1024)
+                        while (true) {
+                            val n = br.read(chunk)
+                            if (n <= 0) break
+                            synchronized(buffer) { buffer.append(chunk, 0, n) }
+                        }
+                    }
+                }
             }
-            out.trim()
+            reader.isDaemon = true
+            reader.start()
+
+            val finished = process.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)
+            if (!finished) {
+                runCatching { process.destroyForcibly() }
+                reader.join(300)
+                throw IllegalStateException("命令超时（30000ms）已终止")
+            }
+            reader.join(500)
+            val text = synchronized(buffer) { buffer.toString() }.trim()
+            val code = process.exitValue()
+            if (code != 0) {
+                throw IllegalStateException(text.ifBlank { "命令执行失败 (exit=$code)" })
+            }
+            text
         }
     }
 
@@ -436,6 +544,14 @@ class AppManageViewModel : ViewModel() {
         val hasShell: Boolean,
         /** 是否为 Profile Owner（PO）：能力仅次于 DO（v1.4.0 新增）。 */
         val hasPo: Boolean = false,
+        /**
+         * 是否已获 **root（uid 0）**。
+         *
+         * 为真时路由会优先尝试 ROOT 档（见 [AppManageRouter.candidates]），
+         * 实际执行走 `su -c`，不经 server、不经 Shizuku。
+         * 默认 false，保证旧调用点（未提供该字段）行为不变。
+         */
+        val hasRoot: Boolean = false,
     )
 
     /**
@@ -501,6 +617,19 @@ class AppManageViewModel : ViewModel() {
             // 这里补上 Axeron 通道探测：谁真正能执行，hasShell 就为真。
             Axeron.pingBinder()
         }.getOrDefault(false)
-        PrivilegeSnapshot(hasDo = isDo, hasDp = hasDp, hasShell = hasShell, hasPo = isPo)
+        // root 判据统一交给 PrivilegeRouter（server uid==0 / 本次进程已确认授权 /
+        // 记录的启动方式为 ROOT），三条判据都无副作用，不会在这里弹 su 授权窗。
+        //
+        // 【v1.5.1】但必须服从主页身份：身份选 ADB 时不得生成 root 档，否则软件管理
+        // 会绕过身份直接用 `su` 执行（uid 0），与「ADB 身份恒为 shell(2000)」冲突。
+        val hasRoot = PrivilegeRouter.selectedIdentity() != PrivilegeRouter.Identity.ADB &&
+                PrivilegeRouter.isRootGranted()
+        PrivilegeSnapshot(
+            hasDo = isDo,
+            hasDp = hasDp,
+            hasShell = hasShell,
+            hasPo = isPo,
+            hasRoot = hasRoot,
+        )
     }
 }

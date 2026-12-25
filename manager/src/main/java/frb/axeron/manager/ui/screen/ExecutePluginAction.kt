@@ -56,6 +56,7 @@ import frb.axeron.api.core.AxeronSettings
 import frb.axeron.api.utils.AnsiFilter
 import frb.axeron.manager.R
 import frb.axeron.manager.ai.AIEngineManager
+import frb.axeron.manager.features.shimmount.ShimMount
 import frb.axeron.manager.ui.component.AxSnackBarHost
 import frb.axeron.manager.ui.component.KeyEventBlocker
 import frb.axeron.manager.ui.util.LocalSnackbarHost
@@ -410,8 +411,16 @@ fun ExecutePluginActionScreen(
                         showAnalysisDialog = false
                     }
                 // ---- 挂钩结束 ----
-                // 开启运行时指令采集：cmd 里已用 `sh -x ./action.sh` 开启 xtrace，
-                // 把模块脚本内部真实执行（含加密脚本解密后）的每一条命令打到 stderr。
+                // 【ShimMount】严格照方案注入：只有开关打开时才加
+                //   LD_PRELOAD / AXM_MAP / AXM_BINDER_MAP / PATH=<bin>:$PATH
+                // 没打开这个功能时什么都不加 —— 命令原样执行，等价于功能不存在。
+                // 这里不再有任何「账本桩」：ShimMount 的恢复是删规则，不是回滚账本。
+                val shimPrefix = runCatching {
+                    if (ShimMount.isSupported() && ShimMount.isEnabled(view.context)) {
+                        ShimMount.envPrefix(plugin.dirId)
+                    } else ""
+                }.getOrDefault("")
+                val runCmd = if (shimPrefix.isEmpty()) cmd else shimPrefix + cmd
                 stage = "正在执行模块…"
                 // 【v1.5.2】把分析阶段的「加密模块」结论带进真实运行段：
                 // 运行段只有 `sh -x`（payload 在子 shell 里，看不到），沿用同一展示口径后
@@ -434,7 +443,8 @@ fun ExecutePluginActionScreen(
                     }
                 }
                 AxeronPluginService.execWithIO(
-                    cmd = cmd,
+                    // 【v1.6.0】用 runCmd：在 cmd 基础上带 AXM_ID + 账本桩目录优先的 PATH
+                    cmd = runCmd,
                     onStdout = {
                         if (AnsiFilter.isScreenControl(it)) { // clear command
                             launch(Dispatchers.Main) {

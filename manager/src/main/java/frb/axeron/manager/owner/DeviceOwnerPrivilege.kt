@@ -240,9 +240,20 @@ object DeviceOwnerPrivilege {
             }
             return 1 to "Error: Device Owner not active"
         }
-        // admin 选择：自我 DO 场景下（本进程就是 Owner）直接用 DeviceOwnerState.admin；
-        // 否则（第三方经 Dhizuku 授权）用 Dhizuku 的 ownerComponent。
-        val admin = ownerComponent() ?: DeviceOwnerState.admin
+        // admin 选择：本进程自己就是 DO/PO 时必须用**本应用的** receiver；
+        // 只有「第三方经 Dhizuku 授权」的场景才用 Dhizuku 的 ownerComponent。
+        //
+        // 【v1.8.x 修正】旧实现写反了优先级（`ownerComponent() ?: DeviceOwnerState.admin`），
+        // 与紧随其后的注释语义相反：当 Dhizuku 的 owner 组件与本应用不是同一包时，
+        // 把这个组件传给 setApplicationHidden / setPermissionGrantState 等接口，
+        // system_server 会因「传入组件不是 active admin」抛 SecurityException。
+        // 判定用 dpm 自身查询（Dhizuku 场景下 dpm 已被包装，查询结果代表 Dhizuku 身份），
+        // 因此两条路径天然互斥。
+        val admin = if (isSelfOwner(context, dpm)) {
+            DeviceOwnerState.admin
+        } else {
+            ownerComponent() ?: DeviceOwnerState.admin
+        }
         LOGGER.i("execute: admin=${admin.flattenToString()} package=${admin.packageName} class=${admin.className}")
         val command = args[0]
         return try {
@@ -286,6 +297,33 @@ object DeviceOwnerPrivilege {
     }
 
     // ---------- 第一级：标准 DPM 公开 API ----------
+
+    /**
+     * 本进程是否**自己**就是设备所有者 / 资料所有者。
+     *
+     * 判定必须走传入的 [dpm]：Dhizuku 场景下该实例的 `mService` 已被替换为
+     * 经 Dhizuku 转发的代理，查询结果代表 **Dhizuku 的身份**，因而与本应用是否为
+     * Owner 天然互斥 —— 不会出现「两条路径同时为真」导致 admin 组件选错。
+     */
+    private fun isSelfOwner(context: Context, dpm: DevicePolicyManager): Boolean = runCatching {
+        val pkg = context.packageName
+        dpm.isDeviceOwnerApp(pkg) || dpm.isProfileOwnerApp(pkg)
+    }.getOrDefault(false)
+
+    /**
+     * 为反射调用准备一个「类型安全的默认实参」。
+     *
+     * 用于 `forceStopPackage` 这类在不同 ROM 上多出可选参数的方法：
+     * 旧实现只看参数**个数**就盲传 `false`，若第三方参数是 `String` 会直接抛
+     * `IllegalArgumentException`（参数类型不匹配），而这里按**声明类型**填充。
+     */
+    private fun defaultArgFor(t: Class<*>): Any? = when (t) {
+        java.lang.Boolean.TYPE -> false
+        Integer.TYPE -> 0
+        java.lang.Long.TYPE -> 0L
+        String::class.java -> ""
+        else -> null
+    }
 
     private fun level1Hide(dpm: DevicePolicyManager, admin: ComponentName, args: List<String>): Pair<Int, String> {
         if (args.size < 2) return 1 to "Usage: axeron-dpm hide <package>"
@@ -599,15 +637,26 @@ object DeviceOwnerPrivilege {
                 .getMethod("asInterface", IBinder::class.java)
                 .invoke(null, wrapped) ?: return 5 to "Error: IActivityManager asInterface failed"
             // 2. 反射调用 forceStopPackage(pkg, userId)
+            //
+            // 【v1.8.x 修正】AOSP 的 IActivityManager 在 A13 / A14 / A15 上只有
+            // `forceStopPackage(String, int)` **两参**重载（三版本的
+            // DevicePolicyManagerService 均以两参调用，已核对 AOSP 原文）。
+            // 旧实现用「参数个数 >= 3 就盲传 false」的写法有两个问题：
+            //   ① 若 ROM 定制出 3 参版本且第 3 参是 String，会抛 IllegalArgumentException；
+            //   ② `firstOrNull` 未排序，可能先命中参数更多的重载。
+            // 现改为**优先取参数最少的重载**，多出的参数按声明类型填空。
             val userId = android.os.Process.myUid() / 100000
-            val m = am.javaClass.methods.firstOrNull { it.name == "forceStopPackage" }
+            val m = am.javaClass.methods
+                .filter { it.name == "forceStopPackage" }
+                .minByOrNull { it.parameterTypes.size }
                 ?: return 5 to "Error: forceStopPackage not found"
             m.isAccessible = true
-            when {
-                m.parameterTypes.size >= 3 -> m.invoke(am, pkg, userId, false)
-                m.parameterTypes.size == 2 -> m.invoke(am, pkg, userId)
-                else -> return 5 to "Error: unsupported forceStopPackage signature"
+            val argv: Array<Any?> = when (val n = m.parameterTypes.size) {
+                2 -> arrayOf<Any?>(pkg, userId)
+                3 -> arrayOf<Any?>(pkg, userId, defaultArgFor(m.parameterTypes[2]))
+                else -> return 5 to "Error: unsupported forceStopPackage signature ($n args)"
             }
+            m.invoke(am, *argv)
             0 to "Success: force-stopped $pkg"
         } catch (e: Exception) {
             LOGGER.w("level2ForceStop failed", e)
@@ -625,18 +674,28 @@ object DeviceOwnerPrivilege {
             val pm = Class.forName("android.content.pm.IPackageManager\$Stub")
                 .getMethod("asInterface", IBinder::class.java)
                 .invoke(null, wrapped) ?: return 5 to "Error: IPackageManager asInterface failed"
-            // 2. 反射调用 deletePackageAsUser(pkg, versionCode, userId)
+            // 2. 反射调用 deletePackageAsUser(pkg, versionCode, observer, userId, flags)
+            //
+            // 【v1.8.x 修正 — 关键】AOSP（A13 / A14 / A15）的 IPackageManager 里
+            // 该方法是**5 参**：
+            //   int deletePackageAsUser(String packageName, int versionCode,
+            //                           IPackageDeleteObserver observer, int userId, int flags);
+            // 旧实现写的是 `size >= 4 -> invoke(pm, pkg, -1, userId, 0)`：
+            // 命中 5 参方法时参数会整体错位（userId 落到 observer 位、flags 落到
+            // userId 位），必然抛 IllegalArgumentException，表现为「uninstall 永远失败」。
+            // 现按**参数个数**给出精确实参：5 参补 observer = null，4 参沿用旧顺序。
             val userId = android.os.Process.myUid() / 100000
-            val m = pm.javaClass.methods.firstOrNull { it.name == "deletePackageAsUser" }
+            val m = pm.javaClass.methods
+                .filter { it.name == "deletePackageAsUser" }
+                .minByOrNull { it.parameterTypes.size }
                 ?: return 5 to "Error: deletePackageAsUser not found"
             m.isAccessible = true
-            when {
-                m.parameterTypes.size >= 4 ->
-                    m.invoke(pm, pkg, -1, userId, 0)
-                m.parameterTypes.size == 3 ->
-                    m.invoke(pm, pkg, -1, userId)
-                else -> return 5 to "Error: unsupported deletePackageAsUser signature"
+            val argv: Array<Any?> = when (val n = m.parameterTypes.size) {
+                5 -> arrayOf<Any?>(pkg, -1, null, userId, 0)
+                4 -> arrayOf<Any?>(pkg, -1, userId, 0)
+                else -> return 5 to "Error: unsupported deletePackageAsUser signature ($n args)"
             }
+            m.invoke(pm, *argv)
             0 to "Success: uninstalled $pkg"
         } catch (e: Exception) {
             LOGGER.w("level2Uninstall failed", e)

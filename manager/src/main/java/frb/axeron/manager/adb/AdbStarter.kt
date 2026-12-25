@@ -38,7 +38,13 @@ object AdbStarter {
 
         val tcpPort = AdbEnvironment.getAdbTcpPort()
         if (tcpPort > 0 && !AxeronSettings.getTcpMode()) {
-            stopTcp(context, tcpPort, result)
+            // 【修复 · 结果被顶掉】这里**不能**把 stopTcp 的结果转给调用方。
+            // 调用方（ActivateViewModel.startAdbWireless / BootCompleteReceiver）用容量 1 的
+            // Channel 接收结果：若先 trySend 一个「已停止 TCP」的 Success，紧接着真正激活的
+            // 结果就会被 Channel 丢弃（trySend 失败），UI 于是把「停 TCP 成功」当成激活成功，
+            // 随后 awaitRunning 超时，误报「已连上 ADB 但服务未就绪」。
+            // 停 TCP 只是切换前的清理动作，其结果不属于本次激活的结果。
+            stopTcp(context, tcpPort)
         }
 
         Log.d(TAG, "tcpPort: $tcpPort")

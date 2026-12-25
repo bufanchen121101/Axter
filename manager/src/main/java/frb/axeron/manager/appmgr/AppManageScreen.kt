@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Cancel
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Security
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.annotation.RootGraph
+import com.ramcosta.composedestinations.generated.destinations.AppRestoreScreenDestination
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import frb.axeron.manager.ui.viewmodel.ViewModelGlobal
 
@@ -160,6 +162,14 @@ fun AppManageScreen(
                     }
                 },
                 actions = {
+                    // 【v1.9.2】恢复入口：进入「恢复已卸载应用」页
+                    // （列出被「当前用户卸载 / 设备所有者卸载 / root 挂载屏蔽」过的应用，可一键还原）
+                    IconButton(onClick = { navigator.navigate(AppRestoreScreenDestination) }) {
+                        Icon(
+                            imageVector = Icons.Filled.Restore,
+                            contentDescription = "恢复已卸载应用",
+                        )
+                    }
                     // 【v1.9.1】搜索入口：点击后标题区变为输入横线；再点一次清空并退出搜索。
                     IconButton(onClick = {
                         if (searching) {

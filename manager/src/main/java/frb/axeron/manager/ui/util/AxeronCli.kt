@@ -67,9 +67,19 @@ fun createShell(globalMnt: Boolean = false): Shell {
                 setCommands("sh", "-c", cmd)
             }.build()
         } else {
-            Shell.Builder.create().apply {
+            // 【修复 · 兜底分支会二次弹 root，且 build() 失败会直接抛穿】
+            // 旧实现这里用的是「默认 builder」= 又去执行一次 su。root 不可用时
+            // libsu 的 build() 会抛 IOException，异常从 createShell 传出去，
+            // 调用方没有 try/catch，表现为直接崩溃。
+            // 兜底改成「本应用 uid 的 sh」：一定起得来，最差只是权限不足。
+            val shBuilder = Shell.Builder.create().apply {
                 if (globalMnt) setFlags(Shell.FLAG_MOUNT_MASTER)
-            }.build()
+                setCommands("sh")
+            }
+            runCatching { shBuilder.build() }.getOrElse { t ->
+                Log.w(TAG, "fallback sh shell failed: ", t)
+                Shell.Builder.create().setCommands("sh").build()
+            }
         }
     }
 }

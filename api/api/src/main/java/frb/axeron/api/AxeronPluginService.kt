@@ -194,6 +194,17 @@ object AxeronPluginService {
         onStderr: (String) -> Unit
     ): FlashResult {
         val fs = axFS ?: return FlashResult(-1, "Axeron service unavailable", false)
+        // 【方案22·B】Android 14+ 激活可能没走到 ensureScripts/ensureLibrary（$AXERONBIN 整个目录缺失）。
+        // 安装前自检 functions.sh / ax_reignite.dex，缺了先补一次（含 fsBarrier），
+        // 否则后面的 bootstrap 重定向与 Igniter 都会因缺文件失败。
+        val needBootstrap = runCatching {
+            !fs.exists("$AXERONBIN/functions.sh") || !fs.exists("$AXERONBIN/ax_reignite.dex")
+        }.getOrDefault(true)
+        if (needBootstrap) {
+            if (!ensureBootstrap()) {
+                return FlashResult(-1, "脚本部署失败（ensureLibrary/ensureScripts）", false)
+            }
+        }
         val resolver = application.contentResolver
         with(resolver.openInputStream(installer.uri)) {
             val file =
@@ -267,9 +278,24 @@ object AxeronPluginService {
                 append("command -v dos2unix >/dev/null 2>&1 || echo MISSING dos2unix; ")
                 append("echo ENV AXERONDIR=\\\$AXERONDIR AXERONVER=\\\$AXERONVER FUNC='")
                 append(functionsPath).append("'; ")
-                // functions.sh 自愈：内容缺失 install_plugin 时从 APK assets 抽一份覆盖
-                append("if ! grep -F install_plugin '").append(functionsPath)
-                append("' >/dev/null 2>&1; then ")
+                // 【方案22·A】$AXERONBIN 可能不存在（Android 14+ 激活没走到 ensureScripts），
+                // 后面所有重定向都会失败 → `! functions.sh missing` → exit 2 → 安装失败。
+                // 先建目录；仍只用单引号，无裸双引号 / 裸 $。
+                append("mkdir -p '").append(AXERONBIN).append("' 2>/dev/null; ")
+                // functions.sh 自愈：**按内容 sha256 比对**（AXM_FUNCS_REV 已升到 9，仅作标识）。
+                // 旧实现用 grep '^AXM_FUNCS_REV=8' 当判据：拆引擎时改了 functions.sh 内容，
+                // 却忘了把版本号加一 → 判据命中旧文件 → 跳过覆盖 → 设备上旧脚本的 _SM_ENGINE
+                // 还指着已被删除的 linkmount/axm.sh → ShimMount 注入门槛为假、安装期完全不注入。
+                // 现在直接比 APK asset 与设备文件的 sha256（cut -c1-64 取 hex），内容不同就覆盖。
+                // 注意：整条命令会被外层 busybox sh -c "<cmd>" 再解析一次，
+                // 这里只允许单引号或 \$ 转义，绝不能出现裸双引号。
+                append("axm_apkh=\\\$('").append(BUSYBOX).append("' unzip -p '").append(BASEAPK)
+                append("' assets/scripts/functions.sh | '").append(BUSYBOX)
+                append("' sha256sum | '").append(BUSYBOX).append("' cut -c1-64); ")
+                append("axm_curh=\\\$([ -f '").append(functionsPath).append("' ] && '")
+                append(BUSYBOX).append("' sha256sum '").append(functionsPath)
+                append("' | '").append(BUSYBOX).append("' cut -c1-64); ")
+                append("if [ x\\\$axm_curh != x\\\$axm_apkh ]; then ")
                 append("'").append(BUSYBOX).append("' unzip -p '").append(BASEAPK)
                 append("' assets/scripts/functions.sh > '").append(functionsPath)
                 append("' && chmod 755 '").append(functionsPath).append("'; ")
@@ -742,15 +768,20 @@ object AxeronPluginService {
      *  - 超时也能拿到部分日志，而不是丢成空串。
      *
      * @param timeoutMs 超时时长（毫秒）；<= 0 表示不限时（退化为 execProcessSafe 行为）。
+     * @param stdin 可选：要写进子进程标准输入（stdin）的原始字节；写完即关闭 stdin（EOF）。
+     *              用于「App 读 assets/SAF → shell 经 stdin 落盘」——shell 读不到
+     *              `Android/data` 时（Android 14+ 缺组 shell）也不受影响。
+     *              为 null 时行为与旧版完全一致。
      */
     suspend fun execProcessSafeWithTimeout(
         cmd: Array<String>,
         env: Environment? = null,
         timeoutMs: Long,
         onStdout: (String) -> Unit = {},
-        onStderr: (String) -> Unit = {}
+        onStderr: (String) -> Unit = {},
+        stdin: ByteArray? = null
     ): ExecResult = withContext(Dispatchers.IO) {
-        if (timeoutMs <= 0) {
+        if (timeoutMs <= 0 && stdin == null) {
             return@withContext execProcessSafe(cmd, env, onStdout, onStderr)
         }
 
@@ -800,10 +831,25 @@ object AxeronPluginService {
             }
         }
 
+        // 【stdin 喂数据】把字节写进子进程标准输入；写完 use{} 关闭 → 对端读到 EOF。
+        // 必须并发跑：大块数据写满管道时会阻塞，不能卡住下面的 waitFor/超时逻辑。
+        val stdinJob = if (stdin != null) launch {
+            runCatching {
+                process.outputStream.use { os ->
+                    os.write(stdin)
+                    os.flush()
+                }
+            }
+        } else null
+
         // 在独立协程里等进程结束（waitFor 是阻塞调用，不能直接放在可取消的主协程上）
         val waitJob = async(Dispatchers.IO) { process.waitFor() }
 
-        val exitCode = withTimeoutOrNull(timeoutMs) { waitJob.await() }
+        val exitCode = if (timeoutMs > 0) {
+            withTimeoutOrNull(timeoutMs) { waitJob.await() }
+        } else {
+            waitJob.await()
+        }
 
         val timedOut = (exitCode == null)
         if (timedOut) {
@@ -817,6 +863,11 @@ object AxeronPluginService {
         }
         runCatching {
             withTimeoutOrNull(1000L) { errJob.join() }
+        }
+        if (stdinJob != null) {
+            // 进程退出/被杀后 stdin 写入会结束（Broken pipe 已 runCatching 吞掉）
+            runCatching { withTimeoutOrNull(1000L) { stdinJob.join() } }
+            if (!stdinJob.isCompleted) stdinJob.cancel()
         }
         if (!outJob.isCompleted) outJob.cancel()
         if (!errJob.isCompleted) errJob.cancel()
@@ -863,7 +914,11 @@ object AxeronPluginService {
                 return@withContext false
             }
 
-            if (Axeron.isFirstInit(true)) {
+            // 【方案22·D】firstInit 标记延后到 ensure 成功后再消费：
+            // 旧写法 isFirstInit(true) 先消费再清 bin；若随后 ensureLibrary/ensureScripts
+            // 失败就直接 return false，bin 被清空且标记已消耗 → 之后激活不会再重试补文件。
+            val firstInit = Axeron.isFirstInit(false)
+            if (firstInit) {
                 Log.i(TAG, "First Init: Removing old bin")
                 removeScripts()
                 removeLibrary()
@@ -871,11 +926,22 @@ object AxeronPluginService {
             }
 
             if (ensure) {
-                if (!ensureLibrary()) return@withContext false
+                if (!ensureLibrary()) {
+                    Log.e(TAG, "ignite: ensureLibrary failed (firstInit=$firstInit)")
+                    return@withContext false
+                }
                 fsBarrier()
 
-                if (!ensureScripts()) return@withContext false
+                if (!ensureScripts()) {
+                    Log.e(TAG, "ignite: ensureScripts failed (firstInit=$firstInit)")
+                    return@withContext false
+                }
                 fsBarrier()
+            }
+
+            if (firstInit) {
+                // ensure 已成功（或 ensure=false 的显式重置路径），此时才消费 firstInit 标记
+                Axeron.isFirstInit(true)
             }
 
             val cmd =
@@ -1116,8 +1182,10 @@ object AxeronPluginService {
             // 用 grep -F 逐个符号精确匹配字符串（不做正则解释），
             // 全命中时输出 READY。任一缺失即输出 MISSING。
             val patterns = required.joinToString(" ") { "'$it'" }
+            // 注意：命令会经外层 busybox sh -c "<cmd>" 再解析一次，
+            // 内层变量必须用 \$ 转义（旧写法 \"$s\" 会被外层引号截断 → 永远 MISSING）。
             val cmd = "for s in $patterns; do " +
-                "grep -F \"\$s\" $overlayPath >/dev/null 2>&1 || { echo MISSING; exit 0; }; " +
+                "grep -F \\\$s $overlayPath >/dev/null 2>&1 || { echo MISSING; exit 0; }; " +
                 "done; echo READY"
             val r = execWithIO(cmd, hideStderr = true)
             r.out.contains("READY")
@@ -1125,14 +1193,21 @@ object AxeronPluginService {
     }
 
     private suspend fun ensureScripts(): Boolean = withContext(Dispatchers.IO) {
-        val fs = axFS ?: return@withContext false
         val files = application.assets.list("scripts") ?: return@withContext false
 
         if (files.isEmpty()) return@withContext false
 
         val binDir = AXERONBIN
+        val fs = axFS
+        if (fs == null) {
+            Log.e(TAG, "ensureScripts: axFS is null, try shell fallback")
+            return@withContext ensureScriptsByShell(files)
+        }
 
-        if (!fs.exists(binDir) && !fs.mkdirs(binDir)) return@withContext false
+        if (!fs.exists(binDir) && !fs.mkdirs(binDir)) {
+            Log.e(TAG, "ensureScripts: mkdirs $binDir failed, try shell fallback")
+            return@withContext ensureScriptsByShell(files)
+        }
 
         for (filename in files) {
             val dstFile = File(binDir, filename)
@@ -1162,9 +1237,9 @@ object AxeronPluginService {
                 } else {
                     val needUpdate = run {
                         val hashCmd =
-                            "src=\$($BUSYBOX sha256sum $overlayPath | $BUSYBOX cut -d' ' -f1); " +
-                                "cur=\$([ -f ${dstFile.absolutePath} ] && $BUSYBOX sha256sum ${dstFile.absolutePath} | $BUSYBOX cut -d' ' -f1 || echo NONE); " +
-                                "[ \"\$src\" = \"\$cur\" ] && echo SAME || echo DIFF"
+                            "src=\\\$($BUSYBOX sha256sum $overlayPath | $BUSYBOX cut -c1-64); " +
+                                "cur=\\\$([ -f ${dstFile.absolutePath} ] && $BUSYBOX sha256sum ${dstFile.absolutePath} | $BUSYBOX cut -c1-64 || echo NONE); " +
+                                "[ x\\\$src != x\\\$cur ] && echo DIFF || echo SAME"
                         val r = execWithIO(hashCmd, hideStderr = true)
                         r.out.trim() != "SAME"
                     }
@@ -1192,10 +1267,14 @@ object AxeronPluginService {
             // 之前用「存在即跳过」，导致更新 APK 后旧脚本（如 axeron-dpm）不会被覆盖。
             if (fs.exists(dstFile.absolutePath)) {
                 val needUpdate = run {
+                    // 注意：命令会经外层 busybox sh -c "<cmd>" 再解析一次。
+                    // 旧写法里的 \"\$x\" 双引号会截断外层引号 → 内层实际执行成 [ = ]（恒真）
+                    // → 永远输出 SAME → ensureScripts 永不覆盖设备旧脚本（functions.sh
+                    // 一直停在旧版的原因之二）。改用不带双引号的 x\$var 写法。
                     val hashCmd =
-                        "apkhash=\$($BUSYBOX unzip -p $BASEAPK assets/scripts/$filename | $BUSYBOX sha256sum | $BUSYBOX cut -d' ' -f1); " +
-                            "curhash=\$($BUSYBOX sha256sum ${dstFile.absolutePath} | $BUSYBOX cut -d' ' -f1); " +
-                            "[ \"\$apkhash\" = \"\$curhash\" ] && echo SAME || echo DIFF"
+                        "apkhash=\\\$($BUSYBOX unzip -p $BASEAPK assets/scripts/$filename | $BUSYBOX sha256sum | $BUSYBOX cut -c1-64); " +
+                            "curhash=\\\$($BUSYBOX sha256sum ${dstFile.absolutePath} | $BUSYBOX cut -c1-64); " +
+                            "[ x\\\$apkhash != x\\\$curhash ] && echo DIFF || echo SAME"
                     val r = execWithIO(hashCmd, hideStderr = true)
                     r.out.trim() != "SAME"
                 }
@@ -1223,7 +1302,64 @@ object AxeronPluginService {
                 Log.i(TAG, "$filename (Binary) skipped")
             }
         }
+        // 【方案22·C】落盘后再确认一次最关键的文件确实存在；否则用 shell 兜底重放。
+        if (!fs.exists("$binDir/functions.sh")) {
+            Log.e(TAG, "ensureScripts: functions.sh still missing after extract, try shell fallback")
+            return@withContext ensureScriptsByShell(files)
+        }
         return@withContext true
+    }
+
+    /**
+     * 【方案22·C】ensureScripts 的 shell 兜底：axFS 不可用或 mkdirs 失败时，
+     * 用 shell 直接 mkdir -p + unzip -p 释放 assets/scripts。
+     *
+     * 该命令会经外层 busybox `sh -c "<cmd>"` 再解析一次 →
+     * 只用单引号，不出现裸双引号 / 裸 `$`；留给内层 shell 的 `$f` 写成 `\$f`（Kotlin 里 "\\\$f"）。
+     */
+    private suspend fun ensureScriptsByShell(files: Array<String>): Boolean = withContext(Dispatchers.IO) {
+        val cmd = buildString {
+            append("mkdir -p '").append(AXERONBIN).append("' || exit 2; ")
+            append("for f in")
+            for (filename in files) {
+                append(" '").append(filename).append("'")
+            }
+            append("; do '").append(BUSYBOX).append("' unzip -p '").append(BASEAPK)
+            append("' assets/scripts/\\\$f > '").append(AXERONBIN).append("/'\\\$f || exit 3; ")
+            append("chmod 755 '").append(AXERONBIN).append("/'\\\$f || exit 3; ")
+            append("done; echo SCRIPT_BOOTSTRAP_OK")
+        }
+        val r = execWithIO(cmd, hideStderr = false)
+        val ok = r.isSuccess() && r.out.contains("SCRIPT_BOOTSTRAP_OK")
+        if (!ok) {
+            Log.e(TAG, "ensureScriptsByShell failed: code=${r.code} out=${r.out} err=${r.err}")
+        }
+        ok
+    }
+
+    /**
+     * 【方案22·B】确保 $AXERONBIN 下的库与脚本齐全（functions.sh / busybox /
+     * ax_reignite.dex …），缺什么补什么。供模块安装入口与 App 启动兜底调用。
+     */
+    suspend fun ensureBootstrap(): Boolean = withContext(Dispatchers.IO) {
+        val fs = axFS ?: return@withContext false
+        val ready = runCatching {
+            fs.exists("$AXERONBIN/functions.sh") && fs.exists("$AXERONBIN/ax_reignite.dex")
+        }.getOrDefault(false)
+        if (ready) return@withContext true
+
+        if (!ensureLibrary()) {
+            Log.e(TAG, "ensureBootstrap: ensureLibrary failed")
+            return@withContext false
+        }
+        fsBarrier()
+
+        if (!ensureScripts()) {
+            Log.e(TAG, "ensureBootstrap: ensureScripts failed")
+            return@withContext false
+        }
+        fsBarrier()
+        true
     }
 
     suspend fun ensureLibrary(): Boolean = withContext(Dispatchers.IO) {

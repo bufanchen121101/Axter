@@ -148,6 +148,14 @@ fun ActivateScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
     var entryRunning by rememberSaveable { mutableStateOf(false) }
     var entryCaptured by rememberSaveable { mutableStateOf(false) }
 
+    // 【Bug③】把「本次是从主页箭头进来的」告诉 ViewModel：
+    // 只有这条路径点激活时才会「先取消激活，再用对应方式激活」。
+    // 离开页面立即复位，避免影响其它进入方式与开机自启等路径。
+    DisposableEffect(manualOpen) {
+        activateViewModel.setManualOpenMode(manualOpen)
+        onDispose { activateViewModel.setManualOpenMode(false) }
+    }
+
     LaunchedEffect(axeronInfo, activateStatus) {
         val runningNow = activateStatus is ActivateViewModel.ActivateStatus.Running ||
                 (axeronInfo.isRunning() && !axeronInfo.isNeedUpdate())
@@ -335,6 +343,15 @@ fun TcpDebuggingCard(
                 onClick = {
                     scope.launch {
                         loadingDialog.withLoading {
+                            // 【Bug③】已激活状态下从主页箭头进来：先把旧服务停掉再重新连接。
+                            // 不这么做的话，服务本来就在跑，状态机走不完一遍，点了像没反应。
+                            if (activateViewModel.stopServiceBeforeReactivate()) {
+                                Toast.makeText(
+                                    context,
+                                    "已停止当前激活，正在重新激活…",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                             val ai = activateViewModel.startAdbTcp(context)
                             Toast.makeText(context, ai.message, Toast.LENGTH_SHORT).show()
 
@@ -434,7 +451,18 @@ fun WirelessDebuggingCard(
     ) {
         scope.launch {
             delay(500)
-            if (activateViewModel.axeronInfo.isRunning()) {
+            // 【Bug③】旧逻辑是「只要 Axeron 已在运行就直接返回、什么都不做」，
+            // 从主页箭头进来（manualOpen）时这会表现成「点了没反应」。
+            // 现在先尝试停掉正在运行的服务；确实停掉了就继续走一次激活。
+            val stoppedNow = activateViewModel.stopServiceBeforeReactivate()
+            if (stoppedNow) {
+                Toast.makeText(
+                    context,
+                    "已停止当前激活，正在重新激活…",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            if (!stoppedNow && activateViewModel.axeronInfo.isRunning()) {
                 activateViewModel.setTryToActivate(false)
                 return@launch
             }
@@ -580,6 +608,14 @@ fun WirelessDebuggingCard(
                     } else {
                         scope.launch {
                             loadingDialog.withLoading {
+                                // 【Bug③】从主页箭头进来且已在激活时，先停旧服务再重新激活。
+                                if (activateViewModel.stopServiceBeforeReactivate()) {
+                                    Toast.makeText(
+                                        context,
+                                        "已停止当前激活，正在重新激活…",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                                 val ai = activateViewModel.startAdbWireless(context)
                                 Toast.makeText(context, ai.message, Toast.LENGTH_SHORT).show()
 
@@ -850,6 +886,14 @@ fun RootCard(
                             //   ① 只读探测有没有 root → 没有就直接提示，不弹授权窗；
                             //   ② 有 root 但未授权 → 申请（管理器弹窗）；
                             //   ③ 已授权/刚授权 → 直接启动服务。
+                            // 【Bug③】从主页箭头进来且已在激活时，先停旧服务再重新激活。
+                            if (activateViewModel.stopServiceBeforeReactivate()) {
+                                Toast.makeText(
+                                    ctx,
+                                    "已停止当前激活，正在重新激活…",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                             val state = activateViewModel.startRootSmart()
                             when (state) {
                                 ActivateViewModel.ACTIVATE_NO_ROOT -> {
@@ -1195,6 +1239,14 @@ fun ShizukuLaunchCard(activateViewModel: ActivateViewModel) {
                 onClick = {
                     scope.launch {
                         loadingDialog.withLoading {
+                            // 【Bug③】从主页箭头进来且已在激活时，先停旧服务再重新激活。
+                            if (activateViewModel.stopServiceBeforeReactivate()) {
+                                Toast.makeText(
+                                    ctx,
+                                    "已停止当前激活，正在重新激活…",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                             val r = activateViewModel.activateViaShizuku()
                             val msg = r.getOrElse { it.message ?: it.toString() }
                             Toast.makeText(ctx, msg.ifBlank { "OK" }, Toast.LENGTH_SHORT).show()
@@ -1594,6 +1646,14 @@ fun DeviceOwnerActivateCard(activateViewModel: ActivateViewModel) {
                 onClick = {
                     scope.launch {
                         loadingDialog.withLoading {
+                            // 【Bug③】从主页箭头进来且已在激活时，先停旧服务再重新激活。
+                            if (activateViewModel.stopServiceBeforeReactivate()) {
+                                Toast.makeText(
+                                    context,
+                                    "已停止当前激活，正在重新激活…",
+                                    Toast.LENGTH_SHORT
+                                ).show()
+                            }
                             val ai = activateViewModel.startAdbByDeviceOwner(context)
                             when (ai) {
                                 is AdbStateInfo.Success -> {

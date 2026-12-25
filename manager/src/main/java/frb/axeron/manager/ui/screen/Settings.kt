@@ -103,6 +103,7 @@ import com.ramcosta.composedestinations.generated.destinations.FlashScreenDestin
 import com.ramcosta.composedestinations.generated.destinations.RunRecorderScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.RuntimeLogScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.SettingsEditorScreenDestination
+import com.ramcosta.composedestinations.generated.destinations.ShimMountScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.UsageStatsScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.WhitelistScreenDestination
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
@@ -276,6 +277,17 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
                     description = "致谢名单",
                     trailingArrow = true,
                     onClick = { openGroup = "致谢" }
+                )
+
+                // 【ShimMount】挂载入口：选择注入库、自动适配、导入 .so、测试映射与恢复。
+                // 二级内容较多（弹窗 + 文件选择 + 逐行测试输出），因此走独立页面而不是 openGroup。
+                SettingsItem(
+                    label = "挂载",
+                    description = "ShimMount：选择注入库、自动适配、导入 .so、测试映射",
+                    trailingArrow = true,
+                    onClick = {
+                        navigator.navigate(ShimMountScreenDestination)
+                    }
                 )
 
                 // 【独立卡 · 第一级】重置 Axter：恢复初始状态并删除所有插件（图标保持原样）

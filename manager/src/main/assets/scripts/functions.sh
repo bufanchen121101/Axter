@@ -1,4 +1,8 @@
 #!/system/bin/sh
+# 【版本标记】仅作可读标识：安装器自愈现在按「内容 sha256」比对 APK asset 与设备
+# 上的 functions.sh，不再依赖这一行。改了本脚本内容时仍请顺手把数字 +1，便于排查。
+# 旧文件里也含 `install_plugin` 字样，所以**绝不能**再用 `grep install_plugin` 判定。
+AXM_FUNCS_REV=9
 # 【自愈】AXERONDIR / AXERONVER 兜底。
 #   本脚本固定位于 $AXERONDIR/bin/functions.sh，若环境变量缺失（服务端环境
 #   注入失败、或经 busybox standalone 启动导致环境为空），这里按脚本自身
@@ -281,18 +285,84 @@ install_plugin() {
     cp -f "$MODPATH/customize.sh" "$MODPATH/.backup/customize.sh" 2>/dev/null || true
     touch "$MODPATH/.backup/backup_install"
   fi
-  [ -f "$MODPATH"/customize.sh ] && . "$MODPATH"/customize.sh
+  # 【映射 · 安装期】模块脚本的每一次执行都必须在映射层里跑（核心实现：VFS映射/）。
+  #
+  # 两层的注入方式不同，不能混：
+  #   文件路径   → LD_PRELOAD=libaxmmap.so + AXM_MAP=map.txt
+  #                （01-VFS层：open/openat/fopen/mkdir/unlink/rename 全走 mp()，写也只落替换路径）
+  #   settings/pm → PATH 前置 bin/cmd + AXM_BINDER_MAP=binder.txt
+  #                （02-命令层：/system/bin/settings 内部 exec cmd，只伪造读，未命中照样 exec 真 cmd）
+  #
+  # 【时序】必须在执行 customize.sh 之**前**把这个模块的规则生成并合并进 map.txt，
+  # 否则注入进去读到的也是空表（n=0），mp() 全返回原路径，等于没挂载。
+  local _SM_DIR="$AXERONDIR/linkmount/shimmount"
+  local _SM_ENGINE="$AXERONDIR/linkmount/shimmount.sh"
+  local _SM_SO="$_SM_DIR/libaxmmap.so"
+  local _SM_MAP="$_SM_DIR/map.txt"
+  local _SM_BIN="$_SM_DIR/bin"
+  local _SM_BINDER="$_SM_DIR/binder.txt"
+  local _OLD_PATH="$PATH"
+  local _SM_ON=0
+  if [ -f "$_SM_DIR/enabled" ] && [ -f "$_SM_SO" ] && [ -f "$_SM_ENGINE" ]; then
+    # 规则来源（方案只认这两处）：模块的 mount/manifest（或 manifest）；模块自带的 binder.txt
+    /system/bin/sh "$_SM_ENGINE" add "$MODID" "$MODPATH" >&2 || true
+    /system/bin/sh "$_SM_ENGINE" merge >&2 || true
+    # 【方案口径 · 每模块独立规则表】方案里每个模块的规则放在自己的
+    # `mods/<id>/map.txt` 与 `binder.txt`，注入时 AXM_MAP 指该文件。
+    # 这里对应 `rules/<id>.map` / `rules/<id>.binder`：只注入本模块那份，
+    # 模块之间互不串规则。
+    local _SM_RULES="$_SM_DIR/rules"
+    # 无条件指向本模块那份规则：文件不存在就是「没有规则」（空表），绝不能退回
+    # 合并表 —— 否则 A 模块的 settings 伪造值会被 B 模块读到（跨模块串味）。
+    _SM_MAP="$_SM_RULES/$MODID.map"
+    _SM_BINDER="$_SM_RULES/$MODID.binder"
+    export LD_PRELOAD="$_SM_SO"
+    export AXM_MAP="$_SM_MAP"
+    export AXM_BINDER_MAP="$_SM_BINDER"
+    if [ -x "$_SM_BIN/cmd" ]; then PATH="$_SM_BIN:$PATH"; export PATH; fi
+    _SM_ON=1
+  fi
+  if [ "$_SM_ON" = "1" ] && [ -f "$MODPATH"/customize.sh ]; then
+    # 【进程边界】LD_PRELOAD 只在**进程启动时**被动态链接器读取（方案 01-VFS层 §7.6）：
+    # 在当前安装器 shell 里 export 对已经起来的进程完全无效，模块脚本仍然是真写。
+    # 所以安装脚本必须另起一个带注入的子进程，在子进程里 source 一次
+    # functions.sh（拿 ui_print / abort / set_perm 等）再 source customize.sh，
+    # 这样它的 open/mkdir/stat/settings 才真的经过映射层。
+    MODPATH="$MODPATH" MODID="$MODID" MODROOT="$MODROOT" TMPDIR="$TMPDIR" \
+    AXERONDIR="$AXERONDIR" AXERONBIN="$AXERONBIN" AXERONVER="$AXERONVER" \
+    ZIPFILE="$ZIPFILE" BUSYBOX="$BUSYBOX" \
+    LD_PRELOAD="$_SM_SO" AXM_MAP="$_SM_MAP" AXM_BINDER_MAP="$_SM_BINDER" \
+    AXM_WRITE="real" \
+    AXM_ID="$MODID" AXM_RULES="$_SM_DIR/rules" AXM_ENGINE="$_SM_ENGINE" \
+    PATH="$_SM_BIN:$PATH" \
+    /system/bin/sh -c '. "$1"; . "$2"' sh "$AXERONDIR/bin/functions.sh" "$MODPATH/customize.sh"
+    __cust_rc=$?
+    if [ "$__cust_rc" != "0" ]; then
+      abort "! customize.sh failed (rc=$__cust_rc)"
+    fi
+  elif [ -f "$MODPATH"/customize.sh ]; then
+    . "$MODPATH"/customize.sh
+  fi
+  # 安装期结束立刻还原：后续步骤（写 update 标记、清理）不受注入影响
+  if [ "$_SM_ON" = "1" ]; then
+    PATH=$_OLD_PATH
+    unset LD_PRELOAD AXM_MAP AXM_BINDER_MAP
+  fi
   
+  # 【方案24·A】不再删除 customize.sh：sm_auto_rules 恢复/重装时还要扫它里面的
+  # 可写区路径（删了以后 rules/<id>.map 会写出 0 字节 → 卸载恢复失效），
+  # 卡片「恢复」也要重跑它（方案24·C）。
   rm -rf \
-  "$MODPATH"/system/placeholder "$MODPATH"/customize.sh \
+  "$MODPATH"/system/placeholder \
   "$MODPATH"/README.md "$MODPATH"/.git*
-  rmdir -p "$MODPATH" 2>/dev/null
+  rmdir "$MODPATH" 2>/dev/null
   
   cd /
   rm -rf "$TMPDIR"
 
   rm -rf "$MODPATH_UPDATE"
   mkdir -p "$MODPATH_UPDATE"
+  mkdir -p "$MODPATH"
   touch "$MODPATH"/update
   touch "$MODPATH_UPDATE"/update_install
   [ -n "$AUTO_ENABLE" ] && [ "$AUTO_ENABLE" != "true" ] && touch "$MODPATH/disable"

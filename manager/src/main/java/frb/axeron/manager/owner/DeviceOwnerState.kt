@@ -120,9 +120,26 @@ object DeviceOwnerState {
     }
 
     /**
-     * 生成「移除设备所有者」所需的解除指令（作为应用内解除失败时的兜底方案）。
+     * 生成「移除设备管理员」的兜底指令（供 UI 展示 / 复制）。
      *
-     * 优先使用 [deactivateOwner] 在应用内直接解除；仅当系统拒绝时才需要此 adb/root 指令。
+     * ## ⚠️ 前提（v1.8.x AOSP 取证更正）
+     *
+     * AOSP `DevicePolicyManagerService#forceRemoveActiveAdmin`
+     * （dpm13 / dpm14 / dpm15 逐版本一致）第一步是：
+     * ```java
+     * if (!isAdminTestOnlyLocked(adminReceiver, userHandle)) {
+     *     throw new SecurityException("Attempt to remove non-test admin " ...);
+     * }
+     * ```
+     * 本应用 manifest 里 `testOnlyAdmin = false`，因此当本应用**仍是 DO / PO** 时，
+     * 这条 `dpm remove-active-admin` 必然抛 `SecurityException`，**不能**用它来
+     * 「移除设备所有者」。
+     *
+     * 真正生效的移除路径是应用内 `clearDeviceOwnerApp`（见 [deactivateOwner]，
+     * UI 的「移除设备所有者」按钮走的就是它）。
+     *
+     * 本函数只在「应用已不再是 DO / PO、仅残留设备管理员」的场景有用；
+     * 保留原有命令格式（`pkg/全限定类名`，`ComponentName.unflattenFromString` 可解析）。
      */
     fun buildRemoveOwnerCommand(): String =
         "adb shell dpm remove-active-admin ${admin.packageName}/${admin.className}"

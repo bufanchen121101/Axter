@@ -73,7 +73,15 @@ object DeviceOwnerExtras {
     /**
      * 生成「移除设备所有者的设备管理」的 shell 指令。
      *
-     * 注意：已成 DO 的组件需要先 `clearDeviceOwnerApp` 才能移除。
+     * ⚠️ 这条指令**撤销不了本应用的 DO 身份**：AOSP 的 `forceRemoveActiveAdmin()`
+     * （dpm13:3580 / dpm14:4024 / dpm15:4073）第一步就是 `isAdminTestOnlyLocked()` 判断，
+     * 非 testOnly 的管理员直接抛
+     * `SecurityException("Attempt to remove non-test admin …")`（dpm13:3593 / dpm15:4086）。
+     * 本应用 `device_owner_admin.xml` 未声明 testOnly，所以该命令只对
+     * 「残留了一条已不再是 DO/PO 的管理员记录」这种情况有用。
+     * 真正的撤销入口是 [DeviceOwnerState.deactivateOwner]（`clearDeviceOwnerApp`）。
+     *
+     * 目前工程内没有调用方，保留作为排障参考。
      */
     fun buildRemoveTempDoCommand(context: Context): String {
         val comp = selfComponent(context)
@@ -186,16 +194,22 @@ object DeviceOwnerExtras {
         val selfIsDo = runCatching { sysDpm.isDeviceOwnerApp(selfPkg) }.getOrDefault(false)
         val selfIsPo = runCatching { sysDpm.isProfileOwnerApp(selfPkg) }.getOrDefault(false)
 
-        // 【本次修复 ·「很多时候转移都失败」①】
-        // AOSP transferOwnership 第一句就是
-        //   if (mParentAdmin != null) throw IllegalStateException("Cannot call transferOwnership on profile owner")
-        // 旧版把 PO 也算作 selfIsOwner，于是「只有资料所有者」的用户每次都必然失败，
-        // 而且界面只能显示一段英文。这里提前拦下，给出可操作的中文说明。
+        // 【v1.6.x 更正 · 原注释引用了一条 AOSP 里并不存在的断言】
+        // 逐行核对 AOSP 13 / 14 / 15 的 DevicePolicyManagerService#transferOwnership：
+        //   Preconditions.checkCallAuthorization(
+        //           isDefaultDeviceOwner(caller) || isProfileOwner(caller));
+        //   …
+        //   if (isProfileOwner(caller)) { ownerType = ADMIN_TYPE_PROFILE_OWNER; … }
+        // 也就是说：**服务端允许 PO 发起转移**，只是转走的是「资料所有者」，不是设备所有者。
+        // 但本页文案（owner_transfer_desc / owner_transfer_confirm）与成功后的复核
+        // （isDeviceOwnerApp(target)）都只针对 DO：若放行 PO，会出现「系统确实把 PO 转走了、
+        // 界面却报『系统未执行转移』」的自相矛盾结果。因此这里保留拦截，只把理由改成真实原因。
         if (selfIsPo && !selfIsDo) {
             return TransferResult(
                 false,
-                "当前应用只是「资料所有者(PO)」，系统不允许由 PO 转移设备所有者身份。" +
-                        "请先以设备所有者（DO）方式激活，再来转移。"
+                "当前应用只是「资料所有者(PO)」。本页转移的是「设备所有者(DO)」身份；" +
+                        "系统允许 PO 转移，但转走的是资料所有者，范围不同。" +
+                        "请先以设备所有者方式激活，再来转移。"
             )
         }
 
@@ -230,15 +244,21 @@ object DeviceOwnerExtras {
 
         // 【本次修复 ·「很多时候转移都失败」③】目标必须**已经是已激活的设备管理员**。
         // AOSP 的 findAdmin(target) 只在「已激活 admin 列表」里查找目标，找不到就抛
-        // IllegalArgumentException("Unknown admin")。旧版注释里「transferOwnership 会
-        // 自己解析接收器并顺手激活」的假设是错的 —— 于是列表里点哪个都失败。
-        // DO 有权直接激活任意设备管理员，这里补上这一步（已激活则跳过）。
+        // IllegalArgumentException("Unknown admin: …")（dpm15:3187）。旧版注释里
+        // 「transferOwnership 会自己解析接收器并顺手激活」的假设是错的 —— 于是列表里点哪个都失败。
+        //
+        // 【v1.6.x 更正】旧注释写「DO 有权直接激活任意设备管理员」，与 AOSP 不符：
+        // setActiveAdmin 的第一道闸是
+        //   checkCallAuthorization(hasCallingOrSelfPermission(MANAGE_DEVICE_ADMINS))
+        // （dpm13:3339 / dpm15:3822），**没有**「调用者已是 DO 就放行」的分支；
+        // 对比 removeActiveAdmin（dpm15:4202）才额外有 owner 身份回退。
+        // 本工程的 MANAGE_DEVICE_ADMINS 来自 DP Role，纯 ADB 激活的 DO 通常没有，
+        // 此时这一步必抛 SecurityException → 由 activationBlockedReason 给出可操作提示。
         val alreadyActive = runCatching { dpm.isAdminActive(target) }.getOrDefault(false)
         if (!alreadyActive) {
             val err = setActiveAdminCompat(dpm, target, true)
             if (err != null) {
-                val why = friendlyTransferError(err)
-                return TransferResult(false, "无法先把目标激活为设备管理员：$why")
+                return TransferResult(false, activationBlockedReason(err, target))
             }
         }
 
@@ -261,15 +281,7 @@ object DeviceOwnerExtras {
         }
     }
 
-    /**
-     * 把 `transferOwnership` 抛出的英文异常翻译成可操作的中文原因。
-     *
-     * 常见真实报错（AOSP `DevicePolicyManagerService`）：
-     *  - `java.lang.IllegalArgumentException: Provided target does not support ownership transfer.`
-     *  - `java.lang.IllegalArgumentException: Provided target is not a device admin active on the calling user.`
-     *  - `java.lang.SecurityException: Only the shell can transfer ownership`（部分 ROM 定制）
-     */
-// ---------------------------------------------------------------------
+    // ---------------------------------------------------------------------
     // 隐藏 API 兼容层（本批新增）
     //
     // 说明：下面三个方法在 AOSP 里是 @SystemApi / @hide，**不在公开 SDK 的
@@ -336,6 +348,39 @@ object DeviceOwnerExtras {
     }
 
     /**
+     * 「代目标激活设备管理员」失败时的说明（[setActiveAdminCompat] 的调用点使用）。
+     *
+     * 为什么要单独翻译：这一步失败的真实原因和「转移」本身无关，用
+     * [friendlyTransferError] 的通用文案会把用户误导到「请确认本应用仍是设备所有者」。
+     *
+     * AOSP 13 / 14 / 15 三版一致：
+     *  - `setActiveAdmin` 第一道闸就是
+     *    `checkCallAuthorization(hasCallingOrSelfPermission(MANAGE_DEVICE_ADMINS))`
+     *    （dpm13:3339、dpm15:3822），**没有**「调用者已是 DO 就放行」的分支；
+     *  - 只有 `removeActiveAdmin`（dpm15:4202）才额外有 owner 身份回退。
+     * 所以：仅靠 DO 身份不能替别的应用激活管理员，必须真正持有该权限
+     * （本工程由 DP Role 提供；纯 ADB `dpm set-device-owner` 激活时通常没有）。
+     */
+    private fun activationBlockedReason(t: Throwable, target: ComponentName): String {
+        val chain = generateSequence(t) { it.cause }.toList()
+        val raw = chain.mapNotNull { e -> e.message?.takeIf { it.isNotBlank() } }.firstOrNull()
+            ?: t.javaClass.simpleName
+        val low = raw.lowercase()
+        val permissionDenied = chain.any { it is SecurityException } ||
+                low.contains("manage_device_admins") ||
+                low.contains("permission") ||
+                low.contains("security")
+        return if (permissionDenied) {
+            "系统拒绝「代为激活设备管理员」：AOSP 的 setActiveAdmin 只校验 MANAGE_DEVICE_ADMINS，" +
+                    "仅靠设备所有者(DO)身份不放行。可先用 Shizuku 或电脑执行：" +
+                    "dpm set-active-admin --user 0 ${target.flattenToShortString()}，" +
+                    "或改选一个已经是设备管理器的目标。"
+        } else {
+            "无法先把目标激活为设备管理员：${friendlyTransferError(t)}"
+        }
+    }
+
+    /**
      * 把 `transferOwnership` 抛出的英文异常翻译成可操作的中文原因。
      *
      * 常见真实报错（AOSP `DevicePolicyManagerService`）：
@@ -357,18 +402,32 @@ object DeviceOwnerExtras {
                 "目标应用未声明「支持接收设备所有者身份」（device_admin.xml 缺少 " +
                         "<support-transfer-ownership/>），系统拒绝转移。请换一个目标应用。"
 
-            // 账户闸：AOSP 在转移时也会做设备所有者前置校验，
-            // 有账户的机器一定被拒（与 dpm set-device-owner 同一套规则）。
+            // AOSP 真实文案：dpm15:3951 "Bad admin: …"（device_admin.xml 解析失败 / 组件失效）
+            low.contains("bad admin") ->
+                "目标不是合法的设备管理组件（device_admin.xml 解析失败或组件已失效），请换一个目标应用。"
+
+            // AOSP 真实文案：dpm15:3955 "Only apps in internal storage can be active admin: …"
+            // ⚠️ 这条文案本身也含 "active admin"，必须排在下面的 active admin 分支之前，
+            // 否则会被那条更宽的匹配先吃掉。
+            low.contains("internal storage") ->
+                "目标应用装在外部存储上，系统只允许内部存储里的应用作为设备管理员。"
+
+            // 【v1.6.x 更正】transferOwnership 的服务端实现（13 / 14 / 15）**没有**账户校验：
+            // transferDeviceOwnershipLocked 只做 transferActiveAdminUncheckedLocked +
+            // mOwners.transferDeviceOwnership，压根不读账户列表。
+            // 这条分支仅用于兜住厂商定制 ROM 的同类拒绝文案，不是 AOSP 规则。
             low.contains("account") ->
-                "设备上还有账户（系统账号 / 应用账号都算），Android 禁止在此时转移设备所有者。" +
+                "设备上还有账户（系统账号 / 应用账号都算），系统拒绝了这次操作。" +
                         "请先在系统设置里退出全部账户，再回来重试。"
 
             low.contains("unknown admin") || low.contains("not a device admin") ||
                     low.contains("active admin") ->
                 "目标不是有效的设备管理组件（或未能被激活为设备管理员），系统无法把所有者身份交给它。"
 
-            low.contains("profile owner") ->
-                "当前应用是资料所有者（PO），系统不允许由 PO 转移设备所有者身份。"
+            // 该分支不预设原因：AOSP 13/14/15 允许 PO 发起转移（转走的是资料所有者），
+            // 所以「提到 profile owner 的拒绝」只可能来自 ROM 定制或目标侧声明不符，
+            // 这里只如实回显原始 message，不再断言「系统不允许 PO 转移」。
+            low.contains("profile owner") -> raw
 
             low.contains("only the shell") ->
                 "该系统 ROM 限定只能由 shell 转移所有者。请改用电脑执行 adb shell dpm 相关命令。"

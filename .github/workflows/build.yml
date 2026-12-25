@@ -222,6 +222,17 @@ jobs:
             --console=plain --build-cache \
             -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=768m -XX:+UseParallelGC -XX:+TieredCompilation -XX:ReservedCodeCacheSize=512m -XX:CICompilerCount=2 -XX:ActiveProcessorCount=4 -Dfile.encoding=UTF-8" \
             -Pkotlin.daemon.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=512m -XX:+UseParallelGC -XX:+TieredCompilation -Dfile.encoding=UTF-8" 2>&1 | tee /tmp/build.log
+      # 防回归闸门：仓库里的 ax_reignite.dex 曾长期是 6.3MB 旧件（无 ShimMount 代码），
+      # 导致运行期 service.sh / post-fs-data.sh 拿不到注入。这里用「大小 + 含 shimmount」
+      # 两个机器判据把旧件挡在发布之前（release 经 R8 后约 76KB）。
+      - name: Verify ax_reignite.dex is fresh
+        run: |
+          DEX=manager/src/main/assets/scripts/ax_reignite.dex
+          SZ=$(stat -c%s "$DEX")
+          echo "ax_reignite.dex = $SZ bytes"
+          [ "$SZ" -lt 200000 ] || { echo "::error::ax_reignite.dex 太大($SZ)：疑似旧件"; exit 1; }
+          grep -aq shimmount "$DEX" || { echo "::error::ax_reignite.dex 不含 ShimMount 代码：旧件"; exit 1; }
+          echo "ax_reignite.dex OK ($SZ bytes)"
       - name: Verify signature
         run: |
           SDKROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"

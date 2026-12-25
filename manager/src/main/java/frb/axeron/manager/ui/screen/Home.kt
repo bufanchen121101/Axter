@@ -37,7 +37,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PowerSettingsNew
-import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Extension
@@ -51,7 +50,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -130,29 +128,9 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
     // 【v1.5.1 · 需求①】待确认的身份切换目标：非 null 时弹确认框。
     // 只有点「确定」才写入偏好并重启；点「取消」直接丢弃，任何状态都不改。
     var pendingIdentity by remember { mutableStateOf<PrivilegeRouter.Identity?>(null) }
-    // 「纯 root」= 不经过 ADB/Shizuku（root 直接执行或由 root 拉起 server）。
-    // 此时右下角按钮改为「重启」。
-    val pureRoot = identity == PrivilegeRouter.Identity.ROOT ||
-            identity == PrivilegeRouter.Identity.ROOT_SHELL
 
     val homeScope = rememberCoroutineScope()
     val homeContext = LocalContext.current
-    var rebooting by remember { mutableStateOf(false) }
-    val rebootTitle = stringResource(R.string.reboot_confirm_title)
-    val rebootBody = stringResource(R.string.reboot_confirm_body)
-    val rebootOk = stringResource(R.string.home_reboot)
-    val rebootCancel = stringResource(R.string.cmd_sheet_cancel)
-    val rebootDialog = rememberConfirmDialog(
-        onConfirm = {
-            rebooting = true
-            homeScope.launch {
-                // 按当前身份通道执行：root 档走 su，root-shell 档交给 root 拉起的 server
-                runCatching { PrivilegeRouter.exec("reboot") }
-                delay(4000)
-                rebooting = false
-            }
-        }
-    )
 
     Scaffold(
         topBar = {
@@ -198,7 +176,17 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
                                     }
                                 }
                             },
-                            onShutdown = { Axeron.destroy() },
+                            // 【需求②】取消激活（上滑）必须立刻生效。
+                            // 旧实现只调 Axeron.destroy()，界面状态没有任何代码刷新，
+                            // 而且 binder 断线监听器还会把服务当成「意外掉线」自动重连，
+                            // 于是界面一直停在「已激活」，必须退出重进软件才变。
+                            // 现在统一交给 ViewModel：压住自动重连 → 立即置未激活
+                            // → destroy → 等 binder 真正断开。
+                            onShutdown = {
+                                scope.launch {
+                                    activateViewModel.deactivateNow()
+                                }
+                            },
                             onRestart = {
                                 Axeron.newProcess(
                                     AxeronCommandSession.getQuickCmd(
@@ -235,31 +223,16 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
         },
         floatingActionButton = {
             AnimatedVisibility(visible = isRunning) {
-                if (pureRoot) {
-                    // 【纯 root 方案】server 不需要经 ADB/Shizuku 绕一圈，右下角直接给「重启」
-                    FloatingActionButton(
-                        modifier = Modifier.padding(bottom = LocalBottomBarInset.current),
-                        onClick = {
-                            rebootDialog.showConfirm(
-                                title = rebootTitle,
-                                content = rebootBody,
-                                confirm = rebootOk,
-                                dismiss = rebootCancel
-                            )
-                        }
-                    ) {
-                        Icon(Icons.Filled.RestartAlt, null)
+                // 右下角**始终**是「运行指令」入口，不随权限身份变化。
+                // 旧实现里选 root / root-shell 会把它换成「重启」，与用户预期不符，已移除。
+                FloatingActionButton(
+                    // 悬浮底栏占位：不让「运行指令」入口落进底栏区域被盖住（见 ui/component/BottomBarInset.kt）
+                    modifier = Modifier.padding(bottom = LocalBottomBarInset.current),
+                    onClick = {
+                        navigator.navigate(QuickShellScreenDestination)
                     }
-                } else {
-                    FloatingActionButton(
-                        // 悬浮底栏占位：不让「运行指令」入口落进底栏区域被盖住（见 ui/component/BottomBarInset.kt）
-                        modifier = Modifier.padding(bottom = LocalBottomBarInset.current),
-                        onClick = {
-                            navigator.navigate(QuickShellScreenDestination)
-                        }
-                    ) {
-                        Icon(Icons.Filled.Terminal, null)
-                    }
+                ) {
+                    Icon(Icons.Filled.Terminal, null)
                 }
             }
         }
@@ -382,8 +355,21 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
                         TextButton(
                             onClick = {
                                 pendingIdentity = null
+                                // 【修复 ·「切身份后重进还是旧身份」】
+                                // 旧实现是 setIdentity() → SharedPreferences.apply()（异步落盘），
+                                // 紧接着就 killProcess 重启；写入可能还没进磁盘，重启后读回旧值。
+                                // 这里改成 commit 同步落盘，只有写成功才重启。
+                                val persisted = PrivilegeRouter.setIdentitySync(pending)
+                                if (!persisted) {
+                                    identity = PrivilegeRouter.selectedIdentity()
+                                    Toast.makeText(
+                                        homeContext,
+                                        "身份偏好写入失败，已保持原身份",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    return@TextButton
+                                }
                                 identity = pending
-                                PrivilegeRouter.setIdentity(pending)
                                 homeScope.launch {
                                     // root-shell 需要先把 server 拉成 root，再重启，
                                     // 否则重启后仍是旧的 server 身份（沿用原有链路）。
@@ -414,16 +400,6 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
             LearnCard()
             IssueReportCard()
         }
-    }
-
-    // 【重启中】提示：点「重启」并确认后显示，约 4 秒（设备随即重启）
-    if (rebooting) {
-        AlertDialog(
-            onDismissRequest = {},
-            confirmButton = {},
-            title = { Text(text = stringResource(R.string.home_rebooting)) },
-            text = { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
-        )
     }
 }
 
@@ -1367,5 +1343,11 @@ private fun restartApplication(context: Context) {
         }
         context.startActivity(intent)
     }
-    android.os.Process.killProcess(android.os.Process.myPid())
+    // 【修复 ·「点确定后应用直接消失」】
+    // 旧实现 startActivity 之后立刻 killProcess：新 Activity 还没真正起来，
+    // 旧进程就被杀掉，桌面看到的是「点了没反应 / 闪一下就没了」。
+    // 先让启动请求走完（延迟 300ms），再结束旧进程，换进程才会真正生效。
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        android.os.Process.killProcess(android.os.Process.myPid())
+    }, 300L)
 }

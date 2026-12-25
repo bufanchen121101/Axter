@@ -161,6 +161,28 @@ object DpDoDirectActivation {
      */
     private const val STATUS_REJECTED_GENERIC = -2
 
+    /**
+     * 内部码：目标用户当前未运行（对应 AOSP `STATUS_USER_NOT_RUNNING = 3`）。
+     *
+     * 【v1.8.x 新增】旧实现把「not running」文案错映射到内部码 2（= 存在第二用户），
+     * 会让用户按「删除工作资料 / 应用分身」的错误方向排查。现单列一个内部码。
+     */
+    private const val CODE_USER_NOT_RUNNING = 9
+
+    /**
+     * 内部码：headless 系统用户模式不支持设为设备所有者
+     * （对应 AOSP `STATUS_HEADLESS_SYSTEM_USER_MODE_NOT_SUPPORTED = 16`，Android 14 起存在）。
+     */
+    private const val CODE_HEADLESS_UNSUPPORTED = 10
+
+    /**
+     * AOSP 原始码：headless 系统用户模式不支持（Android 14+ 新增，取值为 16）。
+     *
+     * 用于把 `ServiceSpecificException#getErrorCode()` 拿到的**原始码**
+     * 显式转换成内部码；不可直接透传给 [explainStatusCode]（两套编号数值不同）。
+     */
+    private const val AOSP_STATUS_HEADLESS_SYSTEM_USER_MODE_NOT_SUPPORTED = 16
+
     /** 激活结果细分，供 UI 给出精确提示。 */
     enum class Stage {
         /** 前置权限（DP Role / MAPDO）未就绪。 */
@@ -264,11 +286,17 @@ object DpDoDirectActivation {
             return@runCatching true
         }
         // 判据 ②：shell 侧 dumpsys 证据（可选，用于 ROM 权限表刷新延迟的场景）
-        if (shellEvidence != null &&
-            shellEvidence.contains(PERM_MANAGE_PROFILE_AND_DEVICE_OWNERS) &&
-            shellEvidence.contains("granted=true")
-        ) {
-            return@runCatching true
+        // 【v1.8.x 修正】旧实现分别对**全文**做两次 contains，无法保证「权限名」与
+        // 「granted=true」出现在**同一行**：若 dumpsys 同时输出本权限的
+        // `granted=false`（多用户 / 旧授予残留）与其它权限的 `granted=true`，
+        // 会被误判为「已授予」，从而跳过 PERMISSION_MISSING 直接进入激活流程。
+        // 现改为逐行匹配，要求同一行同时包含权限名与 granted=true。
+        if (shellEvidence != null) {
+            val grantedInShell = shellEvidence.lineSequence().any { line ->
+                line.contains(PERM_MANAGE_PROFILE_AND_DEVICE_OWNERS) &&
+                    line.contains("granted=true")
+            }
+            if (grantedInShell) return@runCatching true
         }
         false
     }.getOrDefault(false)
@@ -655,6 +683,22 @@ object DpDoDirectActivation {
 
         return when {
             nowDo -> ActivationResult(Stage.OK, true, "已成功激活设备所有者（非 ADB 直连路径）。", log)
+
+            // 【v1.8.x 修正】setDeviceOwner 调用返回 true，但状态复查仍为 false。
+            // 旧实现会落到下面的 `ownerResult != null` 分支，用 explainStatusCode(0)
+            // 显示「系统拒绝了设备所有者设置（错误码 0）」，与「调用返回成功」自相矛盾。
+            ownerResult == STATUS_OK -> ActivationResult(
+                stage = Stage.SET_OWNER_REJECTED,
+                success = false,
+                message = "setDeviceOwner 调用返回成功，但系统侧状态复查仍显示本应用不是设备所有者。\n\n" +
+                        "可能原因：\n" +
+                        "① 厂商 ROM 对该调用的落地是异步的，稍等数秒后重新查询即可；\n" +
+                        "② 系统接受了这次调用，但随后被其它策略（如厂商账户/安全工作台）回滚。\n\n" +
+                        "建议：稍等数秒后回到本页重新检测状态；若仍非设备所有者，" +
+                        "请改用其它激活入口。",
+                log = log,
+            )
+
             ownerResult != null -> ActivationResult(
                 stage = Stage.SET_OWNER_REJECTED,
                 success = false,
@@ -867,9 +911,22 @@ object DpDoDirectActivation {
             }.getOrNull()
             note("  识别为 ServiceSpecificException（Android 14+ 路径），errorCode=$code")
             note("  系统原文：${real.message}")
-            // 优先用异常自带 errorCode；取不到（或为 0）时退回文案匹配。
+            // 【v1.8.x 修正 — 关键】异常自带的 errorCode 是 **AOSP 原始码**
+            // （A14+ 只有 STATUS_HEADLESS_SYSTEM_USER_MODE_NOT_SUPPORTED = 16 会走本分支），
+            // 而 errorCodeFromMessage 返回的是本文件自定义的**内部码**，两套编号数值不同。
+            //
+            // 旧实现 `return codeFromExc ?: …` 把 AOSP 原始码直接透传，一旦 ROM 抛出
+            // 其它码（例如 4 = STATUS_USER_SETUP_COMPLETED），explainStatusCode(4)
+            // 会按内部码解释成「目标用户不是机主」，把用户引向完全错误的排查方向。
+            //
+            // 现改为：先按系统原文匹配（provisioningErrorStringLocked 即异常 message），
+            // 匹配不到时只对已知码做**显式转换**，未知码一律归为「未能解析原因」。
             val codeFromExc = code?.takeIf { it != 0 }
-            return codeFromExc ?: errorCodeFromMessage(real.message) ?: STATUS_REJECTED_GENERIC
+            val mappedFromExc = when (codeFromExc) {
+                AOSP_STATUS_HEADLESS_SYSTEM_USER_MODE_NOT_SUPPORTED -> CODE_HEADLESS_UNSUPPORTED
+                else -> null
+            }
+            return errorCodeFromMessage(real.message) ?: mappedFromExc ?: STATUS_REJECTED_GENERIC
         }
 
         if (real is IllegalStateException) {
@@ -909,57 +966,105 @@ object DpDoDirectActivation {
     }
 
     /**
-     * 把 DPM 抛出的 `IllegalStateException` 文案反查成 `STATUS_*` 数值。
+     * 把 DPM 抛出的 `IllegalStateException` 文案反查成**本文件自定义的内部码**。
      *
-     * 依据 `DevicePolicyManagerService#computeProvisioningErrorString` 的原文映射
-     * （A13→A16 文案一致）。用**文案匹配**而非引用隐藏常量，避免编译期依赖。
+     * ## ⚠️ 内部码 ≠ AOSP 的 `STATUS_*` 数值
+     *
+     * AOSP 的 provisioning 状态码定义在 `android.app.admin.DevicePolicyManager`
+     * （`@SystemApi`，`DevicePolicyManagerService` 通过 `import static` 直接复用），
+     * Android 13→17 取值一致（AOSP 原文核对）：
+     * ```
+     * STATUS_OK = 0
+     * STATUS_HAS_DEVICE_OWNER = 1
+     * STATUS_USER_HAS_PROFILE_OWNER = 2
+     * STATUS_USER_NOT_RUNNING = 3
+     * STATUS_USER_SETUP_COMPLETED = 4
+     * STATUS_NONSYSTEM_USER_EXISTS = 5
+     * STATUS_ACCOUNTS_NOT_EMPTY = 6
+     * STATUS_NOT_SYSTEM_USER = 7
+     * STATUS_HAS_PAIRED = 8
+     * （Android 14+ 追加 STATUS_HEADLESS_SYSTEM_USER_MODE_NOT_SUPPORTED = 16）
+     * ```
+     * 本文件出于「不引用隐藏常量」的约束，自己维护了一套**便于阅读的内部码**，
+     * 由 [explainStatusCode] 成对解释。两套编号**数值不同**，因此
+     * **绝不能把 AOSP 原始码直接当作内部码传给 [explainStatusCode]**
+     * （见 [invokeSetDeviceOwner] 的 ServiceSpecificException 分支）。
+     *
+     * ## 文案来源
+     *
+     * 依据 `DevicePolicyManagerService#computeProvisioningErrorStringLocked` 原文
+     * （dpm13 / dpm14 / dpm15 逐版本核对，文案一致）。用**文案匹配**而非引用隐藏常量，
+     * 避免编译期依赖。原文关键串：
+     * - `"...but device owner is already set."`
+     * - `"...but the user already has a profile owner."`
+     * - `"User N not running."`
+     * - `"User N is not system user."`
+     * - `"Cannot set the device owner if the device is already set-up."`
+     * - `"...because there are already several users on the device."`
+     * - `"...because there are already some accounts on the device."`
+     * - `"...because this device has already paired."`
+     * - `"Cannot provision an unsupported DPC into DO on a headless device"`（A14+）
      */
     private fun errorCodeFromMessage(msg: String?): Int? {
         val m = msg ?: return null
         return when {
-            m.contains("device owner is already set", true) -> 5     // STATUS_HAS_DEVICE_OWNER
-            m.contains("already has a profile owner", true) -> 6     // STATUS_USER_HAS_PROFILE_OWNER
-            m.contains("not running", true) -> 2                     // STATUS_USER_NOT_RUNNING
-            m.contains("is not system user", true) -> 4              // STATUS_NOT_SYSTEM_USER
-            m.contains("already set-up", true) -> 1                  // STATUS_USER_SETUP_COMPLETED
-            m.contains("already several users", true) -> 2           // STATUS_NONSYSTEM_USER_EXISTS
-            m.contains("already some accounts", true) -> 3           // STATUS_ACCOUNTS_NOT_EMPTY
-            m.contains("already paired", true) -> 7                  // STATUS_HAS_PAIRED
+            m.contains("device owner is already set", true) -> 5
+            m.contains("already has a profile owner", true) -> 6
+            // 【v1.8.x 修正】旧实现错映射为 2（= 存在第二用户），会让用户去删工作资料。
+            // AOSP 原文为 "User N not running."，语义是「目标用户未运行」。
+            m.contains("not running", true) -> CODE_USER_NOT_RUNNING
+            m.contains("is not system user", true) -> 4
+            m.contains("already set-up", true) -> 1
+            m.contains("already several users", true) -> 2
+            m.contains("already some accounts", true) -> 3
+            m.contains("already paired", true) -> 7
+            m.contains("headless", true) -> CODE_HEADLESS_UNSUPPORTED
             else -> null
         }
     }
 
     /**
-     * 把 `DevicePolicyManagerService` 的 provisioning 错误码翻译成中文。
+     * 把**内部码**翻译成中文（内部码与 AOSP 原始码的对应关系见 [errorCodeFromMessage]）
      *
-     * 依据 AOSP `computeProvisioningErrorStringLocked` 的 `STATUS_*` 常量语义，
-     * 此处只用**数值映射**（不引用任何隐藏常量，避免编译期依赖）。
+     * 依据 AOSP `computeProvisioningErrorStringLocked` 的语义，
+     * 此处只用**本文件内部数值**（不引用任何隐藏常量，避免编译期依赖）。
      */
     private fun explainStatusCode(code: Int): String = when (code) {
-        1 -> "设备已完成开机向导（STATUS_USER_SETUP_COMPLETED）。" +
-                "非 ADB 直连要求「向导未完成」，这是它唯一的前置条件，无法绕开。" +
-                "请改用其它激活入口。"
+        1 -> "设备已完成开机向导（AOSP STATUS_USER_SETUP_COMPLETED = 4）。" +
+                "这是非 ADB 直连的唯一硬闸。" +
+                "该闸可以临时打开：先用 shell 身份把 user_setup_complete 置 0，" +
+                "再重跑本流程，结束后恢复为 1（提权流程通常会自动完成这两步）。" +
+                "若补救后仍失败，请改用其它激活入口。"
 
-        2 -> "设备上存在第二用户 / 工作资料 / 应用分身（STATUS_NONSYSTEM_USER_EXISTS）。" +
-                "请删除后重试。"
+        2 -> "设备上存在第二用户 / 工作资料 / 应用分身" +
+                "（AOSP STATUS_NONSYSTEM_USER_EXISTS = 5）。请删除后重试。"
 
-        3 -> "设备上存在账户（STATUS_ACCOUNTS_NOT_EMPTY）。" +
+        3 -> "设备上存在账户（AOSP STATUS_ACCOUNTS_NOT_EMPTY = 6）。" +
                 "非 ADB 路径理论上不检查账户，若出现该错误说明 ROM 修改了系统逻辑。"
 
-        4 -> "目标用户不是机主（STATUS_NOT_SYSTEM_USER）。设备所有者只能设在 User 0。"
+        4 -> "目标用户不是机主（AOSP STATUS_NOT_SYSTEM_USER = 7）。" +
+                "设备所有者只能设在 User 0。"
 
-        5 -> "设备已存在设备所有者（STATUS_DEVICE_OWNER_ALREADY_SET）。"
+        5 -> "设备已存在设备所有者（AOSP STATUS_HAS_DEVICE_OWNER = 1）。"
 
-        6 -> "当前用户已被设为资料所有者（STATUS_USER_HAS_PROFILE_OWNER）。"
+        6 -> "当前用户已被设为资料所有者（AOSP STATUS_USER_HAS_PROFILE_OWNER = 2）。"
 
-        7 -> "设备已与其它设备配对（STATUS_USER_ALREADY_HAS_A_PROFILE_OWNER）。"
+        7 -> "设备已处于配对状态（AOSP STATUS_HAS_PAIRED = 8）。"
 
-        8 -> "设备已经设置过（STATUS_UNKNOWN）。"
+        8 -> "系统未给出可识别的具体原因（内部码 8）。"
+
+        CODE_USER_NOT_RUNNING ->
+            "目标用户当前未运行（AOSP STATUS_USER_NOT_RUNNING = 3）。" +
+                    "请确认设备已解锁、User 0 处于运行状态后重试。"
+
+        CODE_HEADLESS_UNSUPPORTED ->
+            "设备以 headless 系统用户模式运行，系统不支持把应用设为设备所有者" +
+                    "（AOSP STATUS_HEADLESS_SYSTEM_USER_MODE_NOT_SUPPORTED = 16，Android 14+）。"
 
         STATUS_REJECTED_GENERIC ->
             "系统拒绝了设备所有者设置（未能从系统返回中解析出具体原因）。" +
                     "请查看上方日志中的「系统原文」一行。"
 
-        else -> "系统拒绝了设备所有者设置（错误码 $code）。"
+        else -> "系统拒绝了设备所有者设置（内部码 $code）。"
     }
 }

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material3.AlertDialog
@@ -87,6 +88,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.annotation.RootGraph
+import com.ramcosta.composedestinations.generated.destinations.AppRestoreScreenDestination
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import frb.axeron.manager.R
 import frb.axeron.manager.appmgr.AppExtraOps
@@ -160,6 +162,8 @@ fun PrivilegeScreen(
         PrivilegeListContent(
             viewModel = privilegeViewModel,
             onOpenApp = { pkg -> openedPkg = pkg },
+            // 【用户指定位置】标题栏右侧（⋮ 左边）的恢复图标 → 「恢复已卸载应用」。
+            onOpenRestore = { navigator.navigate(AppRestoreScreenDestination) },
         )
     } else {
         PrivilegeDetailContent(
@@ -177,6 +181,7 @@ fun PrivilegeScreen(
 private fun PrivilegeListContent(
     viewModel: PrivilegeViewModel,
     onOpenApp: (String) -> Unit,
+    onOpenRestore: () -> Unit,
 ) {
     val context = LocalContext.current
     val scrollBehavior = TopAppBarDefaults.pinnedScrollBehavior(rememberTopAppBarState())
@@ -199,6 +204,13 @@ private fun PrivilegeListContent(
                     },
                     scrollBehavior = scrollBehavior,
                     actions = {
+                        // 【用户指定位置】标题栏右侧、⋮ 左边：恢复已卸载应用的入口。
+                        IconButton(onClick = onOpenRestore) {
+                            Icon(
+                                imageVector = Icons.Filled.Restore,
+                                contentDescription = "恢复已卸载应用",
+                            )
+                        }
                         IconButton(onClick = { menuOpen = true }) {
                             Icon(
                                 imageVector = Icons.Filled.MoreVert,
@@ -250,6 +262,8 @@ private fun PrivilegeListContent(
                                     }
                                 },
                             )
+                            // 恢复入口在标题栏右侧图标位（见本文件 actions），
+                            // 这里不再放「软件管理」菜单项。
                         }
                     },
                 )

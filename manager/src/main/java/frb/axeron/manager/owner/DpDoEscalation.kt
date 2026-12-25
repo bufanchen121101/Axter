@@ -608,6 +608,13 @@ object DpDoEscalation {
         // （那会在激活之前就 user_setup_complete=1，向导闸被关回，激活必然失败）。
         append("# ① 在电脑上执行（准备：打开向导闸 + 授予 DP Role）\n")
         append("adb shell settings put secure ").append(key).append(" 0\n")
+        // 【v1.8.x 修正】必须等这条落库再继续。
+        // `settings put` 返回时 provider 可能尚未把新值对外可见，紧随其后的激活会读到
+        // 旧值 1 → 预检直接判「闸未打开」，表现为「指令全执行了却仍失败」。
+        // 应用内的等价流程（buildSetSetupCompleteScript）早已用 `sleep 1` + 回读确认，
+        // 这里同步补上；用 `adb shell sleep 1` 而不裸写 `sleep 1`，避免依赖电脑侧
+        // 是否有 sleep 命令（Windows CMD 没有）。
+        append("adb shell sleep 1\n")
         append("adb shell cmd role set-bypassing-role-qualification true\n")
         append("adb shell cmd role add-role-holder --user 0 ")
             .append(NewPermissionPaths.ROLE_DEVICE_POLICY_MANAGEMENT)
@@ -624,15 +631,51 @@ object DpDoEscalation {
     }
 
 
-    /** 生成「撤销 DO（回退为设备管理员或彻底移除）」的脚本。 */
+    /**
+     * 生成「撤销 DO（回退为设备管理员或彻底移除）」的脚本。
+     *
+     * ## ⚠️ 适用范围（v1.8.x 取证更正）
+     *
+     * AOSP（dpm13 / dpm14 / dpm15 逐版本一致）`DevicePolicyManagerService`
+     * `forceRemoveActiveAdmin` 的第一步是：
+     * ```java
+     * if (!isAdminTestOnlyLocked(adminReceiver, userHandle)) {
+     *     throw new SecurityException("Attempt to remove non-test admin " ...);
+     * }
+     * ```
+     * 而本应用 manifest 里 `testOnlyAdmin = false`，因此 `dpm remove-active-admin`
+     * **对本应用必然抛 SecurityException**，不可能真正撤销 DO。
+     *
+     * 唯一可靠的撤销路径是：应用自身以 DO 身份调用
+     * `DevicePolicyManager#clearDeviceOwnerApp(pkg)`（见 [DeviceOwnerState.deactivateOwner]，
+     * UI 的「移除设备所有者」按钮走的就是它）。
+     *
+     * 因此本脚本只作为**兜底通道**保留，并在内部补一次状态回读：
+     * `RC = 0` 不能作为「已撤销」的判据，必须以 `dumpsys device_policy` 的实际状态为准，
+     * 否则 UI 会误报「已撤销」，而系统仍是 DO。
+     */
     fun buildDeactivateScript(context: Context): String = buildString {
         val D = Char(36).toString()
         val comp = component(context)
+        val self = pkg(context)
         append("COMP=").append(comp).append("; ")
         append(
             "OUT=" + D + "(dpm remove-active-admin --user 0 " + D + "COMP 2>&1); RC=" + D + "?; "
         )
         append("echo DPDO_REVOKE_RC=" + D + "RC; echo DPDO_REVOKE_OUT=" + D + "OUT; ")
+        // 【v1.8.x 修正 — 关键】状态回读，防止把「RC=0 但 DO 仍在」误报为成功。
+        append(
+            "STILL=" + D + "(dumpsys device_policy 2>/dev/null " +
+                    "| grep -c 'Device Owner:.*" + self + "'); "
+        )
+        append("echo DPDO_REVOKE_STILL=" + D + "STILL; ")
+        append("if [ \"" + D + "STILL\" -gt 0 ]; then ")
+        append(
+            "  echo \"DPDO_REVOKE_HINT=本应用仍是设备所有者：" +
+                    "dpm remove-active-admin 对非 testOnly 的 DO 会抛 SecurityException。" +
+                    "请改用应用内「移除设备所有者」按钮（clearDeviceOwnerApp）。\"; "
+        )
+        append("  echo DPDO_REVOKE_FAIL; exit 1; fi; ")
         append(
             "if [ " + D + "RC -eq 0 ]; then echo DPDO_REVOKE_OK; exit 0; " +
                     "else echo DPDO_REVOKE_FAIL; exit 1; fi"

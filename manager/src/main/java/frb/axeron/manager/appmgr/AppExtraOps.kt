@@ -40,6 +40,15 @@ object AppExtraOps {
     data class Outcome(val ok: Boolean, val message: String)
 
     /**
+     * 本应用创建的 systemless 屏蔽模块的目录名（`/data/adb/modules/<本常量>`）。
+     *
+     * 单独抽成常量是因为它有三处使用方：写入（[systemlessBlock]）、
+     * 卸载提示文案、以及「恢复」页删除屏蔽条目（[AppRestoreOps.restoreMount]）。
+     * 之前三处各写一份字符串字面量，改一处就会漏另外两处。
+     */
+    const val DEBLOAT_MODULE_ID = "axter_debloat"
+
+    /**
      * 权限的**授予机制分类**（不是我们自己编的标签，来自
      * `PermissionInfo.protectionLevel` 的 base 位与 flag 位）。
      *
@@ -181,6 +190,70 @@ object AppExtraOps {
         val info = context.packageManager.getApplicationInfo(pkg, 0)
         !info.enabled
     }.getOrDefault(false)
+
+    // ==========================================================================
+    // 「可恢复的卸载」：卸载前快照 + 记录写入
+    // ==========================================================================
+
+    /**
+     * 卸载前的应用信息快照。
+     *
+     * 为什么必须提前取：`pm uninstall --user` 之后私有应用对当前用户就不可见了，
+     * 应用名与「是否系统应用」这两项事后未必还读得到，而卡片上要显示它们。
+     */
+    private data class Snap(
+        val pkg: String,
+        val label: String,
+        val systemApp: Boolean,
+    )
+
+    private fun snapshot(context: Context, pkg: String): Snap {
+        val pm = context.packageManager
+        val info = runCatching {
+            pm.getApplicationInfo(pkg, PackageManager.MATCH_UNINSTALLED_PACKAGES)
+        }.getOrNull()
+        val label = info?.let {
+            runCatching { pm.getApplicationLabel(it).toString() }.getOrNull()
+        }?.takeIf { it.isNotBlank() } ?: pkg
+        val systemApp = info != null && (info.flags and ApplicationInfo.FLAG_SYSTEM) != 0
+        return Snap(pkg = pkg, label = label, systemApp = systemApp)
+    }
+
+    /**
+     * 登记一条「可恢复的卸载」记录（供「恢复已卸载应用」页使用）。
+     *
+     * 只记**用户级**与**挂载级**两种卸载 —— 它们系统里都还留有可还原的实体；
+     * 全用户真删除（ADB `pm uninstall` 不带 `--user`、DO 不带 DELETE_SYSTEM_APP）
+     * 无法恢复，不写记录，否则页面上会出现永远失败的按钮。
+     *
+     * 写失败（磁盘满 / 序列化异常）只打日志，绝不影响卸载本身的结果。
+     */
+    private fun recordUninstall(
+        context: Context,
+        snap: Snap,
+        kind: RestoreKind,
+        serial: Long,
+        modulePath: String? = null,
+    ) {
+        runCatching {
+            AppRestoreStore.add(
+                context,
+                RestoreEntry(
+                    pkg = snap.pkg,
+                    label = snap.label,
+                    kind = kind,
+                    userSerial = serial,
+                    modulePath = modulePath,
+                    systemApp = snap.systemApp,
+                ),
+            )
+        }.onFailure {
+            AxeronRuntimeLog.i(
+                "Restore",
+                "record failed pkg=${snap.pkg} kind=$kind err=${it.message}",
+            )
+        }
+    }
 
     // ==========================================================================
     // 权限分类与 appops 通道（本轮新增：让「灰掉的权限」有真实通道或真实原因）
@@ -525,10 +598,26 @@ object AppExtraOps {
         val tried = ArrayList<String>()
         val serial = userSerial(context)
 
-        fun done(label: String) = Outcome(
-            true,
-            if (systemMode) "已从该用户空间移除（$label）" else "已卸载（$label）",
-        )
+        // 卸载前先快照应用名与「是否系统应用」：卸载之后就未必还读得到。
+        val snap = snapshot(context, pkg)
+
+        /**
+         * 成功出口。
+         *
+         * @param kind 本次卸载**可恢复**时记录的类型；传 null 表示这次不是「可恢复的卸载」
+         *             （例如按全用户真删除、或只是把应用禁用代替卸载）。
+         */
+        fun done(
+            label: String,
+            kind: RestoreKind? = null,
+            modulePath: String? = null,
+        ): Outcome {
+            if (kind != null) recordUninstall(context, snap, kind, serial, modulePath)
+            return Outcome(
+                true,
+                if (systemMode) "已从该用户空间移除（$label）" else "已卸载（$label）",
+            )
+        }
 
         // 【v1.5.1 修复 ·「用 root 卸载系统应用却只做了当前用户移除」】
         //
@@ -538,26 +627,51 @@ object AppExtraOps {
         // `PackageManager` **没有**物理删除系统分区 APK 的接口（root 也一样），
         // 真正能让预装应用“整个消失”的做法是 **systemless 屏蔽模块**（需重启）。
         // 因此 root + 「卸载系统应用」开关走专门的彻底移除链路。
-        if (channel == PrivilegeRouter.Channel.ROOT && systemMode) {
-            return@withContext rootPurgeSystemApp(context, pkg, serial)
+        //
+        // 【v1.9.2 修复 · root-shell 身份进不了彻底移除链路】
+        //
+        // 旧判据是 `channel() == Channel.ROOT`，但 `PrivilegeRouter.channel()` 在
+        // 「身份 = ROOT_SHELL 且 server 本身以 root 运行」时返回的是 **SHELL**（源码
+        // PrivilegeRouter.kt 的 channel() 实现），于是 root-shell 用户即使勾了
+        // 「卸载系统应用」也永远走通用链路，只做了 `pm uninstall --user`。
+        // 现在改为判断「本次执行是否真的以 uid 0 落地」，与 clearCache() 同口径。
+        val rootMode = when (PrivilegeRouter.selectedIdentity()) {
+            PrivilegeRouter.Identity.ADB -> false
+            PrivilegeRouter.Identity.ROOT -> true
+            PrivilegeRouter.Identity.ROOT_SHELL ->
+                PrivilegeRouter.isServerRoot() || PrivilegeRouter.isRootGranted()
+        }
+        if (rootMode && systemMode) {
+            return@withContext rootPurgeSystemApp(context, pkg, serial, snap)
         }
 
         if (channel != PrivilegeRouter.Channel.NONE) {
             val name = channelName(channel)
+            // 真正执行这条命令的身份：走 su / root server 记 Root，走 uid 2000 记 ADB。
+            // 「恢复」页据此标注卸载方式，用户级恢复本身两条通道都用同一句
+            // `pm install-existing`，所以记录类型不影响能否恢复。
+            val viaRoot = channel == PrivilegeRouter.Channel.ROOT ||
+                    (channel == PrivilegeRouter.Channel.SHELL && PrivilegeRouter.isServerRoot())
+            val userKind = if (viaRoot) RestoreKind.ROOT_USER else RestoreKind.ADB_USER
 
             val r1 = shell("pm uninstall --user $serial $pkg", 120_000L)
-            if (!installed(context, pkg)) return@withContext done(name)
+            if (!installed(context, pkg)) return@withContext done(name, userKind)
             val t1 = (r1.out + "\n" + r1.err).trim()
             if (t1.isNotBlank()) tried += "卸载：${firstLine(t1)}"
 
             val r2 = shell("pm uninstall -k --user $serial $pkg", 120_000L)
-            if (!installed(context, pkg)) return@withContext done("$name，保留数据")
+            if (!installed(context, pkg)) return@withContext done("$name，保留数据", userKind)
             val t2 = (r2.out + "\n" + r2.err).trim()
             if (t2.isNotBlank()) tried += "保留数据卸载：${firstLine(t2)}"
 
             if (systemMode) {
                 shell("pm disable-user --user $serial $pkg", 60_000L)
-                if (disabled(context, pkg) || !installed(context, pkg)) {
+                // 真被移除了才算「可恢复的卸载」；只是被禁用则不写记录
+                // （应用还在列表里，用软件管理的「恢复」开关取消禁用即可）。
+                if (!installed(context, pkg)) {
+                    return@withContext done("$name，已禁用代替卸载", userKind)
+                }
+                if (disabled(context, pkg)) {
                     return@withContext done("$name，已禁用代替卸载")
                 }
                 tried += "禁用：系统拒绝"
@@ -566,14 +680,20 @@ object AppExtraOps {
 
         if (DeviceOwnerExt.isSelfOwner(context)) {
             // ① 默认方案：普通卸载（对普通应用有效，对系统应用系统会拒绝）
+            //    这一路是**全用户真删除**（PackageInstaller 不带 DELETE_SYSTEM_APP），
+            //    系统里不会留下可恢复的包，所以不写恢复记录。
             val (ok, msg) = DeviceOwnerExt.uninstall(context, pkg)
             if (ok) return@withContext done("设备所有者")
             tried += "设备所有者：${msg.trim()}"
 
             // ② 「卸载系统应用」开关打开 → 仅对当前用户卸载（核心系统组件唯一可行的路）
+            //    这一路只摘掉当前用户的安装记录，包本体还在系统里，
+            //    因此可以 `pm install-existing` 装回 → 写恢复记录。
             if (systemMode) {
                 val (ok2, msg2) = DeviceOwnerExt.uninstall(context, pkg, deleteSystemApp = true)
-                if (ok2) return@withContext done("设备所有者，仅当前用户")
+                if (ok2) {
+                    return@withContext done("设备所有者，仅当前用户", RestoreKind.DO_USER)
+                }
                 tried += "设备所有者（仅当前用户）：${msg2.trim()}"
             }
         }
@@ -613,6 +733,7 @@ object AppExtraOps {
         context: Context,
         pkg: String,
         serial: Long,
+        snap: Snap,
     ): Outcome {
         if (!pkg.matches(Regex("[A-Za-z0-9_.]+"))) {
             return Outcome(false, "包名不合法：$pkg")
@@ -646,13 +767,24 @@ object AppExtraOps {
         val moduleEnv = hasModuleEnv()
         val blocked = if (moduleEnv) systemApk?.let { systemlessBlock(it) } else null
 
+        // 写恢复记录：
+        //  - 挂进了屏蔽模块 → 记「系统挂载」型（恢复 = 删模块条目 + 重启）；
+        //  - 没挂（无模块环境 / 分区不能映射 / 找不到系统 APK）→ 实际只做了
+        //    「当前用户移除 + 全用户禁用」，记用户级（恢复 = install-existing + enable）。
+        if (blocked != null) {
+            val rel = blocked.removePrefix("/data/adb/modules/$DEBLOAT_MODULE_ID")
+            recordUninstall(context, snap, RestoreKind.ROOT_MOUNT, serial, rel)
+        } else {
+            recordUninstall(context, snap, RestoreKind.ROOT_USER, serial)
+        }
+
         return Outcome(
             true,
             buildString {
                 append("已彻底移除（Root）")
                 when {
                     blocked != null ->
-                        append("：已写入 systemless 屏蔽模块，重启后生效（依赖设备已启用 Magisk/KernelSU 模块挂载；撤销：删除 /data/adb/modules/axter_debloat 后重启）")
+                        append("：已写入 systemless 屏蔽模块，重启后生效（依赖设备已启用 Magisk/KernelSU 模块挂载；撤销：删除 /data/adb/modules/$DEBLOAT_MODULE_ID 后重启，或到「恢复已卸载应用」页一键恢复）")
                     systemApk != null && !moduleEnv ->
                         append("：预装 APK 位于只读分区（$systemApk），设备未检测到 Magisk/KernelSU 模块环境，未写 systemless 屏蔽；已从所有用户移除并禁用")
                     systemApk != null ->
@@ -719,13 +851,18 @@ object AppExtraOps {
             else -> return null
         }
 
-        val root = "/data/adb/modules/axter_debloat"
+        val root = "/data/adb/modules/$DEBLOAT_MODULE_ID"
         val target = "$root$modulePath"
         val parent = target.substringBeforeLast('/')
         val cmd = buildString {
             append("mkdir -p \"$parent\" 2>/dev/null; ")
             append(": > \"$target\" 2>/dev/null; ")
-            append("echo 'id=axter_debloat' > \"$root/module.prop\" 2>/dev/null; ")
+            // 【v1.9.2】清掉模块目录里的 disable / remove 标记。
+            // 这两个空文件的含义是「本模块不加载」/「本模块待删除」（Magisk 的
+            // module.rs 与 KernelSU 同契约）：一旦存在，写进去的屏蔽条目开机不会被挂载，
+            // 用户看到的现象就是「卸载了但重启后应用还在」。这里写入时一并清掉。
+            append("rm -f \"$root/disable\" \"$root/remove\" 2>/dev/null; ")
+            append("echo 'id=$DEBLOAT_MODULE_ID' > \"$root/module.prop\" 2>/dev/null; ")
             append("echo 'name=Axter systemless remove' >> \"$root/module.prop\" 2>/dev/null; ")
             append("echo 'version=v1.5.1' >> \"$root/module.prop\" 2>/dev/null; ")
             append("echo 'versionCode=1' >> \"$root/module.prop\" 2>/dev/null; ")

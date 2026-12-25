@@ -275,7 +275,7 @@ class AppManageViewModel : ViewModel() {
                                 // 除当前用户移除，还会清理残留并写入 systemless 屏蔽。
                                 plan.level == AppManagePrivilegeLevel.ROOT &&
                                         action == AppManageAction.FORCE_UNINSTALL &&
-                                        PrivilegeRouter.channel() == PrivilegeRouter.Channel.ROOT ->
+                                        rootLanded() ->
                                     execRootPurge(pkg)
                                 plan.level == AppManagePrivilegeLevel.ROOT && plan.shellCommand != null ->
                                     execAsRoot(plan.shellCommand!!)
@@ -382,6 +382,25 @@ class AppManageViewModel : ViewModel() {
             }
             r.out.trim()
         }
+    }
+
+    /**
+     * 本次执行是否**真的以 uid 0 落地**。
+     *
+     * 【v1.9.2 修复】旧判据是 `PrivilegeRouter.channel() == Channel.ROOT`，但
+     * `channel()` 在「身份 = ROOT_SHELL 且 server 本身就是 root」时返回 **SHELL**
+     * （见 PrivilegeRouter.channel 的实现），于是 root-shell 用户的「强制卸载」
+     * 永远进不了「彻底移除」链路，只做了当前用户移除，用户看到的就是
+     * 「用 root 卸载系统应用，重启后应用还在」。
+     *
+     * 口径与 [AppExtraOps.clearCache] 里的 rootCapable 一致：ADB 一律为假，
+     * ROOT 为真，ROOT_SHELL 看 server 是否 root 或本机是否已授权 su。
+     */
+    private fun rootLanded(): Boolean = when (PrivilegeRouter.selectedIdentity()) {
+        PrivilegeRouter.Identity.ADB -> false
+        PrivilegeRouter.Identity.ROOT -> true
+        PrivilegeRouter.Identity.ROOT_SHELL ->
+            PrivilegeRouter.isServerRoot() || PrivilegeRouter.isRootGranted()
     }
 
     /**

@@ -50,6 +50,8 @@ import frb.axeron.manager.AxeronApplication.Companion.axeronApp
 import frb.axeron.manager.R
 import frb.axeron.manager.ai.RestoreScriptPreviewActivity
 import frb.axeron.manager.ai.UninstallRollback
+import frb.axeron.manager.features.linkmount.LinkMount
+import frb.axeron.manager.features.shimmount.ShimMount
 import frb.axeron.manager.ui.component.ConfirmResult
 import frb.axeron.manager.ui.component.rememberConfirmDialog
 import frb.axeron.manager.ui.component.rememberLoadingDialog
@@ -168,12 +170,54 @@ fun PluginList(
     val rollbackNoAi = stringResource(R.string.uninstall_rollback_no_ai)
 
     suspend fun doUninstall(plugin: PluginInfo): Boolean {
+        // 按实际链接目标路由，不让两套挂载引擎交叉处理同一个模块。
+        // ShimMount 是纯 VFS：卸载前只撤规则；LinkMount 的 PACKED / unpack 状态机不参与。
+        val shimOwned = ShimMount.isSupported() && ShimMount.owns(plugin.dirId)
+        if (!shimOwned) {
+            val pre = LinkMount.beforeUninstall(context, plugin)
+            if (!pre.ok) {
+                Toast.makeText(
+                    context,
+                    pre.message ?: failedUninstall.format(plugin.prop.name),
+                    Toast.LENGTH_LONG
+                ).show()
+                return false
+            }
+        }
+        // ShimMount：只要引擎可用就补这一步 —— 删掉该模块的映射规则并重建合并表
+        //（无账本，删规则即恢复）。
+        // 【修复】不再要求「开关处于开启状态」：开关中途被关掉、换版本后开关记录丢失时，
+        // 规则仍可能留在引擎里；旧写法直接跳过 → 卸载后映射继续生效（就是「卸载没有用」）。
+        // 到底要不要清理由 ShimMount.beforeUninstall 按引擎实况判断，代价只有一条 shell 查询。
+        if (ShimMount.isSupported()) {
+            val preShim = ShimMount.beforeUninstall(context, plugin)
+            if (!preShim.ok) {
+                Toast.makeText(
+                    context,
+                    preShim.message ?: failedUninstall.format(plugin.prop.name),
+                    Toast.LENGTH_LONG
+                ).show()
+                return false
+            }
+        }
         val success = loadingDialog.withLoading {
             withContext(Dispatchers.IO) {
+                // 【卸载语义恢复】只写 remove 标记，不在这里自动跑 Igniter。
+                // 真正删目录 / 执行 uninstall.sh / purge 规则，仍然由用户点卡片上的
+                // 「重载 → 卸载」触发（Igniter 会先 del 规则、跑 uninstall.sh、再 purge）。
+                // 上一版在标记之后立刻 ignite，卡片来不及显示「重载 → 卸载」就消失了，
+                // 看起来像「点卸载直接删掉」，用户也无从确认到底执行了没有。
                 AxeronPluginService.uninstallPlugin(plugin.dirId, plugin.backup)
             }
         }
-        if (success) viewModel.fetchModuleList()
+        if (success) {
+            Toast.makeText(
+                context,
+                successUninstall.format(plugin.prop.name),
+                Toast.LENGTH_SHORT
+            ).show()
+            viewModel.fetchModuleList()
+        }
         return success
     }
 
@@ -280,16 +324,24 @@ fun PluginList(
             return
         }
 
-        val success = loadingDialog.withLoading {
-            withContext(Dispatchers.IO) {
-                AxeronPluginService.restorePlugin(plugin.dirId, plugin.backup)
+        // 挂载开启时：恢复 = 按挂载方式重新安装（搬目录 + 留链接/生成映射），
+        // 关闭时行为与原来完全一致（只清 remove 标记）。
+        // ShimMount 与 LinkMount 互斥，两者都开启的情况不会出现；这里只做分流。
+        val outcome = loadingDialog.withLoading {
+            if (ShimMount.isSupported() && ShimMount.isEnabled(context)) {
+                // ShimMount 与 LinkMount 的 Outcome 是两个类型，这里统一成 LinkMount.Outcome，
+                // 后面只用到 ok / message 两个字段。
+                val o = ShimMount.restore(context, plugin)
+                LinkMount.Outcome(o.ok, o.message)
+            } else {
+                LinkMount.restore(context, plugin)
             }
         }
-        if (success) {
+        if (outcome.ok) {
             viewModel.fetchModuleList()
-            Toast.makeText(context, pluginRestored, Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, outcome.message ?: pluginRestored, Toast.LENGTH_SHORT).show()
         } else {
-            Toast.makeText(context, failedRestore, Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, outcome.message ?: failedRestore, Toast.LENGTH_SHORT).show()
         }
     }
     PullToRefreshBox(

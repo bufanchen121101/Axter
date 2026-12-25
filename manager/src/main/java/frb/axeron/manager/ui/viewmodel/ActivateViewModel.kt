@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.widget.Toast
@@ -63,6 +64,15 @@ import kotlinx.coroutines.withTimeoutOrNull
  * 使用，放在文件级是为了不新增第二个 companion object（一个类只允许有一个）。
  */
 private const val SHIZUKU_PULL_WAIT_MS = 350L
+
+/**
+ * 【需求②】主动「取消激活」时压住 binder 自动重连的时间窗口（毫秒）。
+ *
+ * 与 [ActivateViewModel.stopServiceBeforeReactivate] 的 8 秒窗口同一套机制：
+ * 这段时间里 [ActivateViewModel.axeronObserve] 的 deadListener 不会尝试重启
+ * server，否则刚被用户取消激活的服务会被自己拉回来。
+ */
+private const val DEACTIVATE_SUPPRESS_MS = 8000L
 
 class ActivateViewModel : ViewModel() {
 
@@ -554,6 +564,173 @@ class ActivateViewModel : ViewModel() {
         }
     }
 
+    // =================================================================
+    // 【Bug③修复】「已经激活后，从主页箭头进激活页再点激活 → 像没反应」
+    //
+    // 现象：服务正在运行时，从主页状态卡片右上角箭头进入激活页，再点任意一个
+    // 激活入口（TCP / 无线 / Root / Shizuku / 设备所有者）都没有效果。
+    //
+    // 原因：每个激活入口内部都会 resetStatus() 把状态清成 Disable，然后重新
+    // 拉起 binder；但服务本来就在跑，binder 事件不会再发一次 Running，
+    // awaitRunning() 只能等超时后静默返回，界面于是停在原地不跳转。
+    //
+    // 处理（按需求）：改成「先取消激活，再用对应方式激活」——
+    // 在这个入口点下去时先把正在运行的服务停掉、等 binder 真正断开，
+    // 再交给原来的激活方式重新拉起来，状态机就能完整走一遍。
+    // =================================================================
+
+    /**
+     * 是否处于「从主页状态卡片右上角箭头进入激活页」的手动模式。
+     *
+     * 只有这种进入方式才会走「先停后启」，避免影响开机自启、
+     * 点卡片激活成功后自动回主页等既有路径。
+     */
+    private var manualOpenMode = false
+
+    /** 由激活页在进入 / 离开时写入（见 Activate.kt 的 DisposableEffect）。 */
+    fun setManualOpenMode(open: Boolean) {
+        manualOpenMode = open
+        // 【Bug③】从主页箭头进来时，若服务其实已经在跑，就把可能残留的
+        // 「正在激活」保护位清掉 —— 否则「设备所有者」卡片的激活按钮会一直
+        // 处于 enabled = ownerActive && !tryActivate 的灰色状态，点了真的没反应。
+        if (open && activateStatus is ActivateStatus.Running) {
+            tryActivate = false
+        }
+    }
+
+    /**
+     * binder 断线自动重连的抑制截止时刻（elapsedRealtime 毫秒）。
+     *
+     * 「先停后启」是我们自己让服务 exit 的，[axeronObserve] 的 deadListener
+     * 默认会把 binder 死亡当成意外掉线并尝试重启 server，于是刚停掉的服务
+     * 又会被自己拉起来，后续激活等于白点。这里用一个短时间窗口把它压住。
+     */
+    @Volatile
+    private var recoverSuppressedUntil = 0L
+
+    /**
+     * 【Bug③】先停后启的第一步：停掉正在运行的 Axeron 服务并等 binder 断开。
+     *
+     * @return true = 确实停掉了一个正在运行的服务，调用方接着走原本的激活方式；
+     *         false = 无需处理（不是从主页箭头进入，或本来就没在运行），
+     *                 此时行为与旧版完全一致。
+     */
+    suspend fun stopServiceBeforeReactivate(): Boolean {
+        if (!manualOpenMode) return false
+
+        val runningNow = withContext(Dispatchers.IO) {
+            activateStatus is ActivateStatus.Running || runCatching {
+                Axeron.pingBinder() && Axeron.getAxeronInfo().isRunning()
+            }.getOrDefault(false)
+        }
+        if (!runningNow) return false
+
+        Log.i("AxManagerBinder", "先停后启：服务正在运行，先停止再激活")
+
+        // ① 压住 deadListener 的自动重连（8 秒窗口足够覆盖「停止 + 重启」）。
+        recoverSuppressedUntil = SystemClock.elapsedRealtime() + 8000L
+
+        // ② 让服务端 exitProcess(0)（与主页电源弹窗「关闭」同一条路径）。
+        withContext(Dispatchers.IO) {
+            runCatching { Axeron.destroy() }.onFailure {
+                Log.w("AxManagerBinder", "先停后启：destroy 失败 ${it.message}")
+            }
+        }
+
+        // ③ 等 binder 真正断开，最多 6 秒。
+        //    注意：pingBinder / getAxeronInfo 是同步 binder 调用，必须放在 IO 线程，
+        //    否则这个轮询会卡住主线程（点击后的 loading 对话框会顿住）。
+        val stopped = withContext(Dispatchers.IO) {
+            withTimeoutOrNull(6000L) {
+                while (true) {
+                    val alive = runCatching {
+                        Axeron.pingBinder() && Axeron.getAxeronInfo().isRunning()
+                    }.getOrDefault(false)
+                    if (!alive) break
+                    delay(150L)
+                }
+                true
+            }
+        } != null
+        if (!stopped) {
+            Log.w("AxManagerBinder", "先停后启：等待服务退出超时，仍继续后续激活")
+        }
+
+        // ④ 状态与保护位复位，让各激活入口能干净地重新开始。
+        withContext(Dispatchers.Main) {
+            activateStatus = ActivateStatus.Disable
+            axeronInfo = AxeronInfo()
+            tryActivate = false
+        }
+        // ⑤ 给旧进程退出留一点余量，避免后续回连命中正在退出的进程。
+        delay(400L)
+        return true
+    }
+
+    /**
+     * 【需求②】用户主动「取消激活」（主页电源弹窗上滑）。
+     *
+     * 现象：上滑后软件不会马上取消激活，必须退出重进软件才生效。
+     *
+     * 根因有两条，都在这里一并处理：
+     *  ① 旧实现只调了 [Axeron.destroy]（见主页 `onShutdown`），没有任何代码去改写
+     *     `activateStatus`；而界面完全由 binder 事件驱动，于是状态要等下一次
+     *     事件到来才会变 —— 实际上取消激活后不会再有新事件，只能重进软件。
+     *  ② [axeronObserve] 的 deadListener 把 binder 断开当成「意外掉线」，
+     *     会延迟 1.2s / 2.4s / 3.6s 连续三次尝试重启 server。取消激活时进程
+     *     正在退出，第一次探测常常仍能 ping 通，于是它补发一次 Running 并 break，
+     *     状态被重新写成「已激活」，之后彻底没有事件回落。这条最致命：
+     *     即使界面刷新了，也会被这次「假重连」顶回去。
+     *
+     * 处理：先压住自动重连，再乐观把状态置为未激活（弹窗一消失界面就该变），
+     * 然后才真正 destroy，最后在后台等 binder 断开并再确认一次状态。
+     *
+     * @return true = binder 已确认断开；false = 等待超时（状态仍按未激活处理）
+     */
+    suspend fun deactivateNow(): Boolean {
+        // ① 压住 deadListener 的自动重连：这次断开是我们主动造成的。
+        recoverSuppressedUntil = SystemClock.elapsedRealtime() + DEACTIVATE_SUPPRESS_MS
+
+        // ② 先改状态，让「取消激活」立刻可见（不等 binder 往返）。
+        withContext(Dispatchers.Main) {
+            activateStatus = ActivateStatus.Disable
+            axeronInfo = AxeronInfo()
+            tryActivate = false
+        }
+
+        // ③ 让服务端 exitProcess(0)（与原来主页电源弹窗「关闭」同一条路径）。
+        withContext(Dispatchers.IO) {
+            runCatching { Axeron.destroy() }.onFailure {
+                Log.w("AxManagerBinder", "取消激活：destroy 失败 ${it.message}")
+            }
+        }
+
+        // ④ 等 binder 真正断开，最多 6 秒。
+        //    pingBinder / getAxeronInfo 是同步 binder 调用，必须放在 IO 线程。
+        val stopped = withContext(Dispatchers.IO) {
+            withTimeoutOrNull(6000L) {
+                while (true) {
+                    val alive = runCatching {
+                        Axeron.pingBinder() && Axeron.getAxeronInfo().isRunning()
+                    }.getOrDefault(false)
+                    if (!alive) break
+                    delay(150L)
+                }
+                true
+            }
+        } != null
+        if (!stopped) {
+            Log.w("AxManagerBinder", "取消激活：等待服务退出超时")
+        }
+
+        // ⑤ 期间若有残留事件把 Running 补回来，这里再压一次，保证界面停在未激活。
+        withContext(Dispatchers.Main) {
+            activateStatus = ActivateStatus.Disable
+            axeronInfo = AxeronInfo()
+            tryActivate = false
+        }
+        return stopped
+    }
 
     sealed class ActivateStatus {
         object Disable : ActivateStatus()
@@ -609,6 +786,13 @@ class ActivateViewModel : ViewModel() {
             // 短暂重连窗口，避免 vivo 等系统因后台进程被回收/冻结导致的 binder 短暂抖动
             // 让 UI 手一抖就跳回激活界面。只有在确认无法重连后才真正置为 Disable。
             launch {
+                // 【Bug③】「先停后启」窗口内不自动重连：这次 binder 断开是我们自己
+                // destroy 掉的，重连会把刚停掉的服务又拉起来，导致后面的激活动作白点。
+                if (SystemClock.elapsedRealtime() < recoverSuppressedUntil) {
+                    Log.i("AxManagerBinder", "onBinderDead：先停后启窗口内，跳过自动重连")
+                    trySend(ActivateStatus.Disable)
+                    return@launch
+                }
                 var recovered = false
                 for (attempt in 0 until 3) {
                     delay(1200L * (attempt + 1))
@@ -888,9 +1072,19 @@ class ActivateViewModel : ViewModel() {
         if (tryActivate) return@withContext result(AdbStateInfo.Process("Trying to activate"))
         setTryToActivate(true)
 
-        val tcpPort = AdbEnvironment.getAdbTcpPort()
-        if (tcpPort > 0 && !AxeronSettings.getTcpMode()) {
-            stopTcp(context, tcpPort)
+        try {
+            val tcpPort = AdbEnvironment.getAdbTcpPort()
+            if (tcpPort > 0 && !AxeronSettings.getTcpMode()) {
+                stopTcp(context, tcpPort, result)
+            }
+        } finally {
+            // 【修复 · 激活保护位永久卡死】旧写法把「复位 tryActivate」完全交给 result 回调
+            // （UI 侧在回调里调 setTryToActivate(false)）。但 `AxeronSettings.getTcpMode()`
+            // 默认为 true，此时上面那个 if 不成立 → stopTcp 不会被调用 → 回调永远不发生
+            // → tryActivate 永久停在 true。之后每个激活入口都判「已在激活中」直接返回，
+            // 表现就是「点过一次『停止 TCP 调试』后，所有激活按钮都没反应」，直到重启应用。
+            // 这里用 finally 无条件复位，与 startAdbByFixedPort 的写法保持一致。
+            setTryToActivate(false)
         }
     }
 

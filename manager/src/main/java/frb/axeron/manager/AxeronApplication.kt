@@ -201,5 +201,22 @@ open class AxeronApplication : Engine() {
         }.onFailure {
             android.util.Log.w("AxManager", "network logging boot hook spawn failed", it)
         }
+        // 【方案22·B】启动兜底：已激活但 $AXERONBIN 缺脚本/库（Android 14+ 激活
+        // 没走到 ensureScripts/ensureLibrary）时，冷启动补一次，不必等「激活」按钮或安装模块。
+        runCatching {
+            Thread {
+                try {
+                    if (runCatching { frb.axeron.api.Axeron.pingBinder() }.getOrDefault(false)) {
+                        kotlinx.coroutines.runBlocking {
+                            frb.axeron.api.AxeronPluginService.ensureBootstrap()
+                        }
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.w("AxManager", "startup ensureBootstrap failed", t)
+                }
+            }.start()
+        }.onFailure {
+            android.util.Log.w("AxManager", "startup ensureBootstrap spawn failed", it)
+        }
     }
 }

@@ -186,6 +186,16 @@ object PrivilegeRouter {
         runCatching { AxeronSettings.setPrivilegeIdentity(identity.prefValue) }
     }
 
+    /**
+     * 同步写入选择，返回是否真正落盘。
+     *
+     * 切身份之后调用方会立刻杀进程重启，`apply()` 的异步写盘会丢，
+     * 所以这条路径必须用 commit。
+     */
+    fun setIdentitySync(identity: Identity): Boolean = runCatching {
+        AxeronSettings.setPrivilegeIdentitySync(identity.prefValue)
+    }.getOrDefault(false)
+
     /** 设备上是否存在 root 能力（有 root 才显示 root / root-shell 两项）。 */
     fun hasRootCapability(): Boolean =
         isRootGranted() || RootManager.cachedStatus().hasRoot
@@ -252,12 +262,17 @@ object PrivilegeRouter {
      * @param allowRootServer 默认按**当前身份**判定：只有 [Identity.ROOT_SHELL]
      *   且 server 确实是 root 时才为真（该档位语义就是「命令交给由 root 拉起的
      *   server」）。[Identity.ADB] / [Identity.ROOT] 一律为假 → 强制真实 uid 2000。
+     *
+     * @param stdin 可选：把字节写进 shell 进程的标准输入（写完即 EOF）。
+     *   用于「App 读 assets/SAF → 经 stdin 交给 shell 落盘」，绕开
+     *   Android 14+ 缺组 shell 读不到 `Android/data` 的问题。null = 旧行为。
      */
     suspend fun execAsShell(
         command: String,
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
         allowRootServer: Boolean =
             selectedIdentity() == Identity.ROOT_SHELL && isServerRoot(),
+        stdin: ByteArray? = null,
     ): ExecResult = withContext(Dispatchers.IO) {
         // ① Axeron server —— 只有它本身是 shell(2000) 才算 shell 通道。
         val serverIsShell = isServerAlive() && (allowRootServer || !isServerRoot())
@@ -268,6 +283,7 @@ object PrivilegeRouter {
                     cmd = arrayOf("sh", "-c", command),
                     env = env,
                     timeoutMs = timeoutMs,
+                    stdin = stdin,
                 )
                 ExecResult(
                     ok = r.exitCode == 0,
@@ -290,7 +306,7 @@ object PrivilegeRouter {
 
         // ② Shizuku binder（真实 uid 2000）
         if (isShizukuGranted()) {
-            return@withContext execViaShizuku(command, timeoutMs)
+            return@withContext execViaShizuku(command, timeoutMs, stdin)
         }
 
         // ③ 没有任何能提供 uid 2000 的通道：如实失败，不用 root server 冒充。
@@ -319,7 +335,7 @@ object PrivilegeRouter {
     }
 
     /** Shizuku binder 直连执行（`Shizuku.newProcess` 是 private，走 AIDL 接口）。 */
-    private fun execViaShizuku(command: String, timeoutMs: Long): ExecResult = runCatching {
+    private fun execViaShizuku(command: String, timeoutMs: Long, stdin: ByteArray? = null): ExecResult = runCatching {
         if (!isShizukuGranted()) return@runCatching ExecResult(false, -1, "", "Shizuku 未运行或未授权")
 
         val binder = Shizuku.getBinder()
@@ -334,7 +350,19 @@ object PrivilegeRouter {
             null,
         ) ?: return@runCatching ExecResult(false, -1, "", "Shizuku newProcess 返回 null")
 
+        // 可选 stdin：后台线程喂字节，写完关闭（EOF）。必须与 waitForTimeout 并行，
+        // 否则大数据写满管道会卡在 write() 上，超时形同虚设。
+        val stdinThread = if (stdin != null) {
+            Thread {
+                runCatching {
+                    val fd = process.getOutputStream()
+                    android.os.ParcelFileDescriptor.AutoCloseOutputStream(fd).use { it.write(stdin) }
+                }
+            }.also { it.isDaemon = true; it.start() }
+        } else null
+
         val finished = runCatching { process.waitForTimeout(timeoutMs, "ms") }.getOrDefault(false)
+        if (stdinThread != null) runCatching { stdinThread.join(500L) }
         if (!finished) {
             runCatching { process.destroy() }
             return@runCatching ExecResult(false, -1, "", "命令超时（${timeoutMs}ms）已终止")

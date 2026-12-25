@@ -43,7 +43,7 @@ android {
             // 若沿用全局 versionCode=8，install -r 会报 VERSION_DOWNGRADE，必须卸载。
             // 这里给 manages flavor 单独指定 ≥14800 的 versionCode，实现直接覆盖安装。
             // versionName 与原值保持一致，避免部分厂商对 versionName 降级做额外校验。
-            versionCode = 15000
+            versionCode = 15026
             versionName = "1.4.8.r349"
         }
     }
@@ -157,4 +157,18 @@ dependencies {
     implementation(libs.sheet.compose.dialogs.list)
     implementation(libs.sheet.compose.dialogs.input)
     implementation(libs.haze)
+}
+
+// 【构建顺序】assets/scripts/ax_reignite.dex 是 :reignite:assembleRelease 的产物
+// （见 reignite/build.gradle.kts 的 doLast：从它自己的 APK 里抽出 classes*.dex 拷进 manager 的 assets）。
+// CI 只跑 :manager:assembleOfficialRelease，而 manager 并不依赖 :reignite，
+// 于是打进去的一直是仓库里提交的那份旧 dex —— 服务端（Igniter）的所有修改在真机上根本不生效。
+// 这里显式建立依赖，保证每次打包前 dex 都由当前源码重新生成。
+tasks.matching { it.name.startsWith("preBuild") }.configureEach {
+    dependsOn(":reignite:assembleRelease")
+}
+// 兜底：资源合并（merge*Assets）之前也必须已经生成本次构建的 ax_reignite.dex，
+// 否则不同 AGP 版本任务顺序差异会让仓库里的旧 dex 再次被打进包里。
+tasks.matching { it.name.contains("Assets") && it.name.startsWith("merge") }.configureEach {
+    dependsOn(":reignite:assembleRelease")
 }

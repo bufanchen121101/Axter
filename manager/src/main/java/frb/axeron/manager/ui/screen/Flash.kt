@@ -82,6 +82,8 @@ import frb.axeron.api.core.AxeronSettings
 import frb.axeron.api.core.Starter
 import frb.axeron.api.utils.AnsiFilter
 import frb.axeron.manager.R
+import frb.axeron.manager.features.linkmount.LinkMount
+import frb.axeron.manager.features.shimmount.ShimMount
 import frb.axeron.manager.ui.component.AxSnackBarHost
 import frb.axeron.manager.ui.component.KeyEventBlocker
 import frb.axeron.manager.ui.component.rememberLoadingDialog
@@ -374,7 +376,10 @@ fun FlashScreen(
             withContext(Dispatchers.Main) {
                 var finalLogText = ""
                 if (result.code != 0) {
-                    finalLogText += errorSaveLog.format(result.code, result.err)
+                    // 整段 stderr 往往很长（异常栈 + 逐行日志）：只留最后几行，避免把日志页刷成“一大堆文”。
+                    val briefErr = result.err.trim().lines()
+                        .filter { it.isNotBlank() }.takeLast(6).joinToString("\n").takeLast(800)
+                    finalLogText += errorSaveLog.format(result.code, briefErr)
                 }
                 if (result.showReboot) {
                     finalLogText += "\n\n\n"
@@ -383,6 +388,32 @@ fun FlashScreen(
                     text += finalLogText
                 }
                 flashing = if (result.code == 0) FlashingStatus.SUCCESS else FlashingStatus.FAILED
+            }
+
+            // 【挂载】开启状态下，装完立刻把新模块搬进挂载目录并生效（新装模块也自动映射）。
+            // 不依赖「回到模块列表页、数量变大」那条兜底同步，避免装完直接退到桌面时
+            // 模块还留在默认目录里（下次卸载就只有半套还原）。
+            // ShimMount 与 LinkMount 互斥，这里按 ShimMount 优先分流。
+            if (result.code == 0 && effective is FlashIt.FlashPlugins) {
+                if (ShimMount.isSupported() && ShimMount.isEnabled(context)) {
+                    val synced = runCatching {
+                        ShimMount.syncInstalled(context, Axeron.getPlugins())
+                    }.getOrElse { ShimMount.Outcome(false, it.message ?: "同步失败") }
+                    if (!synced.ok) {
+                        Log.w("FlashScreen", "ShimMount sync failed: ${synced.message}")
+                    } else {
+                        Log.i("FlashScreen", "ShimMount sync done")
+                    }
+                } else if (LinkMount.isEnabled(context)) {
+                    val synced = runCatching {
+                        LinkMount.syncInstalled(context, Axeron.getPlugins())
+                    }.getOrElse { LinkMount.Outcome(false, it.message ?: "同步失败") }
+                    if (!synced.ok) {
+                        Log.w("FlashScreen", "LinkMount sync failed: ${synced.message}")
+                    } else {
+                        Log.i("FlashScreen", "LinkMount sync done")
+                    }
+                }
             }
         }
     }

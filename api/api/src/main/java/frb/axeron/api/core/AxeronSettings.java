@@ -346,6 +346,20 @@ public class AxeronSettings {
     }
 
     /**
+     * 同步写入身份选择（{@code commit()}）。
+     *
+     * <p>切换身份后会**立刻重启进程**，而 {@code apply()} 是异步落盘：
+     * 进程被杀时写入可能还没进磁盘，重启后读回旧值，用户看到的就是
+     * 「点了确定、也提示了重启，重进还是原来的身份」。
+     * 凡是「写完马上就要杀进程」的场景，必须用这个同步版本。
+     *
+     * @return 是否真正写入成功
+     */
+    public static boolean setPrivilegeIdentitySync(@Identity int identity) {
+        return getPreferences().edit().putInt(PRIVILEGE_IDENTITY, identity).commit();
+    }
+
+    /**
      * 身份选择项。
      *
      * <ul>

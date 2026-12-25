@@ -44,12 +44,15 @@ android {
                 }
 
                 // extract classes*.dex dari APK
+                // 【多 dex 兜底】原来用 `.singleFile`：出现 classes2.dex 时直接抛异常，构建链不健壮。
+                // 现在取全部 classes*.dex，多个时用最新那份；空则明确报错。
+                val dexFiles = zipTree(file(outputFile))
+                    .matching { include("classes*.dex") }
+                    .files
+                require(dexFiles.isNotEmpty()) { "no classes*.dex in ${file(outputFile)}" }
+                val newestDex = dexFiles.maxByOrNull { it.lastModified() }!!
                 copy {
-                    val dexFile = zipTree(file(outputFile))
-                        .matching { include("classes*.dex") }
-                        .singleFile
-
-                    from(dexFile)
+                    from(newestDex)
                     into(dexPath)
                     rename {
                         "ax_reignite.dex"

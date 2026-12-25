@@ -49,7 +49,13 @@ import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Terminal
 import androidx.compose.material.icons.outlined.FilterAlt
 import androidx.compose.material.icons.outlined.Download
+// 【需求①】LinkMount 卡片图标（原三点菜单里没有图标，这里给一个「链接」图标）
+import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.MoreVert
+import frb.axeron.manager.features.linkmount.LinkMount
+// 【ShimMount】注入式映射（LD_PRELOAD + 规则表），开关与本弹窗里 LinkMount 开关同位置风格
+import androidx.compose.material.icons.filled.Memory
+import frb.axeron.manager.features.shimmount.ShimMount
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.SmallFloatingActionButton
@@ -223,10 +229,97 @@ fun PluginScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGlo
 
     var showExtraDialog by remember { mutableStateOf(false) }
 
+    // ── LinkMount / ShimMount（两种挂载方式）───────────────────────────────
+    // 只在 adb / shell 工作模式提供；root / root-shell 模式不显示这两项。
+    // 两者互斥——都会搬同一个模块目录（$BASE/mods/<id>），同时开会互相抢目录。
+    // 现在由数据层直接拒绝（一个开着时另一个 enable() 返回失败），界面把对应开关置灰并提示。
+    val linkMountSupported = remember { LinkMount.isSupported() }
+    val linkMountScope = rememberCoroutineScope()
+    val linkMountLoading = rememberLoadingDialog()
+
+    val shimMountSupported = remember { ShimMount.isSupported() }
+    val shimMountScope = rememberCoroutineScope()
+    val shimMountLoading = rememberLoadingDialog()
+    // 未选择 .so 时开关置灰：每次弹窗打开重新判一次（在设置 → 挂载里选完库返回即可用）。
+    // 【修复】判据改成「有没有选过库」的持久化记录：引擎目录是 shell 700，
+    // App 侧 stat 不到里面的 .so，用 File.exists() 判断会让开关永远灰着。
+    val shimMountReady = remember(showExtraDialog) { ShimMount.isReady(context) }
+
+    // 两个开关的界面状态必须都先声明：两个 toggle 都要互相同步对方的显示。
+    var linkMountOn by remember { mutableStateOf(LinkMount.isEnabled(context)) }
+    var shimMountOn by remember { mutableStateOf(ShimMount.isEnabled(context)) }
+
+    fun toggleLinkMount(target: Boolean) {
+        linkMountScope.launch {
+            val outcome = linkMountLoading.withLoading {
+                if (target) {
+                    // 【互斥】不再自动关掉对方：另一个开着时 enable() 直接拒绝并带提示返回，
+                    // 必须先手动关闭已开启的那个，才能打开这一个。
+                    LinkMount.enable(context, pluginViewModel.pluginList)
+                } else LinkMount.disable(context, pluginViewModel.pluginList)
+            }
+            linkMountOn = LinkMount.isEnabled(context)
+            shimMountOn = ShimMount.isEnabled(context)
+            pluginViewModel.fetchModuleList()
+            outcome.message?.let { snackBarHost.showSnackbar(it) }
+        }
+    }
+
+    fun toggleShimMount(target: Boolean) {
+        shimMountScope.launch {
+            val outcome = shimMountLoading.withLoading {
+                if (!target) {
+                    ShimMount.disable(context, pluginViewModel.pluginList)
+                } else {
+                    // 【互斥】不再自动关掉对方：另一个开着时 enable() 直接拒绝并带提示返回，
+                    // 必须先手动关闭已开启的那个，才能打开这一个。
+                    ShimMount.enable(context, pluginViewModel.pluginList)
+                }
+            }
+            linkMountOn = LinkMount.isEnabled(context)
+            shimMountOn = ShimMount.isEnabled(context)
+            pluginViewModel.fetchModuleList()
+            outcome.message?.let { snackBarHost.showSnackbar(it) }
+        }
+    }
+
+    // 新装模块自动进挂载目录（「以后安装也都如此」）。
+    // 只认「模块数量变大」这一种变化：打开开关的那一瞬间不搬任何东西。
+    // 【修复】旧写法只监听 linkMountOn —— ShimMount 开着时新装的模块永远不会被同步，
+    // 表现就是「装完了，模块目录里没有它，也没有按映射方式安装」。现在两个开关都监听。
+    var lastPluginCount by remember { mutableStateOf(-1) }
+    LaunchedEffect(pluginViewModel.pluginList.size, linkMountOn, shimMountOn) {
+        val size = pluginViewModel.pluginList.size
+        if (lastPluginCount < 0) {
+            lastPluginCount = size
+            return@LaunchedEffect
+        }
+        if (size > lastPluginCount) {
+            if (shimMountOn) {
+                val o = ShimMount.syncInstalled(context, pluginViewModel.pluginList)
+                if (!o.ok) snackBarHost.showSnackbar(o.message ?: "按映射方式安装失败")
+            } else if (linkMountOn) {
+                val o = LinkMount.syncInstalled(context, pluginViewModel.pluginList)
+                if (!o.ok) snackBarHost.showSnackbar(o.message ?: "按挂载方式安装失败")
+            }
+        }
+        lastPluginCount = size
+    }
+
+    // 【需求①】右上角三点不再是「菜单」，点击后直接弹这个弹窗；
+    // LinkMount 开关也搬进该弹窗，作为最上面的一项。
     ExtraFilterSettings(
-        showExtraDialog,
-        settingsViewModel,
-        pluginViewModel
+        showDialog = showExtraDialog,
+        settingsViewModel = settingsViewModel,
+        pluginViewModel = pluginViewModel,
+        linkMountSupported = linkMountSupported,
+        linkMountOn = linkMountOn,
+        onToggleLinkMount = { toggleLinkMount(it) },
+        // 【ShimMount】开关排在本弹窗最上方；未选 .so 时置灰，点击给提示。
+        shimMountSupported = shimMountSupported,
+        shimMountOn = shimMountOn,
+        shimMountReady = shimMountReady,
+        onToggleShimMount = { toggleShimMount(it) }
     ) {
         showExtraDialog = false
     }
@@ -270,11 +363,10 @@ fun PluginScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGlo
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            IconButton(
-                                onClick = {
-                                    showExtraDialog = true
-                                })
-                            {
+                            // 【需求①】原来这里是「三点 → 下拉菜单（LinkMount 开关 + 过滤设置）」，
+                            // 现在菜单整体取消：点三点直接弹出过滤设置弹窗（LinkMount 开关已并入
+                            // 该弹窗、并放在最上面），不再提供任何其它菜单项。
+                            IconButton(onClick = { showExtraDialog = true }) {
                                 Icon(Icons.Outlined.MoreVert, null)
                             }
                         }
@@ -628,6 +720,16 @@ fun ExtraFilterSettings(
     showDialog: Boolean,
     settingsViewModel: SettingsViewModel,
     pluginViewModel: PluginViewModel,
+    // 【需求①】LinkMount 开关并入本弹窗后需要这三个入参。
+    // 全部带默认值，保持既有调用点（若还有）行为不变。
+    linkMountSupported: Boolean = false,
+    linkMountOn: Boolean = false,
+    onToggleLinkMount: (Boolean) -> Unit = {},
+    // 【ShimMount】同样的口径：带默认值，保持既有调用点行为不变。
+    shimMountSupported: Boolean = false,
+    shimMountOn: Boolean = false,
+    shimMountReady: Boolean = false,
+    onToggleShimMount: (Boolean) -> Unit = {},
     onDismissRequest: () -> Unit
 ) {
     if (showDialog) {
@@ -650,6 +752,49 @@ fun ExtraFilterSettings(
                     R.string.name, R.string.size,
                     R.string.enable, R.string.action, R.string.web_ui
                 )
+
+                // 【ShimMount】最上面一项：注入式映射开关。
+                // 仅在 adb / shell 工作模式下显示，root 模式保持不出现。
+                // 未选择 .so（shimMountReady=false）时开关置灰、卡片本身仍可点，
+                // 点击给出「先去设置 → 挂载里选择 .so」的提示。
+                if (shimMountSupported) {
+                    val shimMountHint = "请先在设置 → 挂载 里选择 .so"
+                    // 【互斥】LinkMount 开着时 ShimMount 无法打开：开关置灰，点击给提示。
+                    val shimBlockedByLink = linkMountOn && !shimMountOn
+                    SettingsItem(
+                        iconVector = Icons.Filled.Memory,
+                        label = "ShimMount",
+                        description = when {
+                            shimBlockedByLink -> "请先关闭 LinkMount，再打开 ShimMount"
+                            shimMountReady || shimMountOn ->
+                                "注入式映射：模块按自身 mount/manifest 自动生成映射，删规则即恢复"
+                            else -> "未选择 .so —— 请先到设置 → 挂载 里选择"
+                        },
+                        checked = shimMountOn,
+                        switchEnabled = (shimMountReady || shimMountOn) && !shimBlockedByLink,
+                        onSwitchChange = {
+                            when {
+                                shimBlockedByLink -> scope.launch {
+                                    snackBarHost.showSnackbar("请先关闭 LinkMount，再打开 ShimMount")
+                                }
+                                shimMountReady || shimMountOn -> onToggleShimMount(it)
+                                else -> scope.launch { snackBarHost.showSnackbar(shimMountHint) }
+                            }
+                        },
+                        onClick = {
+                            when {
+                                shimBlockedByLink -> scope.launch {
+                                    snackBarHost.showSnackbar("请先关闭 LinkMount，再打开 ShimMount")
+                                }
+                                !shimMountReady && !shimMountOn -> scope.launch {
+                                    snackBarHost.showSnackbar(shimMountHint)
+                                }
+                            }
+                        }
+                    )
+                }
+
+                // 【1.5.0】LinkMount 挂载不稳定：UI 入口暂时隐藏（只隐藏入口，相关代码保留）。
 
                 SettingsItem(
                     label = stringResource(R.string.filter_settings),

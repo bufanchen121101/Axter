@@ -95,6 +95,7 @@ import frb.axeron.api.core.Starter
 import frb.axeron.api.core.AxeronSettings
 import frb.axeron.manager.BuildConfig
 import frb.axeron.manager.R
+import frb.axeron.manager.features.ModuleExecEnv
 import frb.axeron.manager.ui.AxActivity
 import frb.axeron.manager.ui.component.PowerDialog
 import frb.axeron.manager.ui.component.rememberConfirmDialog
@@ -102,6 +103,7 @@ import frb.axeron.manager.ui.component.rememberLoadingDialog
 import frb.axeron.manager.ui.icon.AxeronIcons
 import frb.axeron.manager.ui.util.checkNewVersion
 import frb.axeron.manager.ui.util.module.LatestVersionInfo
+import frb.axeron.manager.ui.theme.LocalGlassEdgeEnabled
 import frb.axeron.manager.util.PrivilegeRouter
 import frb.axeron.manager.util.RootManager
 import frb.axeron.manager.ui.viewmodel.ActivateViewModel
@@ -120,6 +122,8 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
     val pluginViewModel = viewModelGlobal.pluginViewModel
     val privilegeViewModel = viewModelGlobal.privilegeViewModel
     val activateViewModel = viewModelGlobal.activateViewModel
+    // 首页顶栏在自定义背景开启后直接透出背景，不再覆盖一层白/灰的色带。
+    val customBackgroundEnabled = LocalGlassEdgeEnabled.current
 
     val isRunning = activateViewModel.activateStatus is ActivateViewModel.ActivateStatus.Running
 
@@ -135,6 +139,14 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
     Scaffold(
         topBar = {
             TopAppBar(
+                colors = if (customBackgroundEnabled) {
+                    TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        scrolledContainerColor = Color.Transparent,
+                    )
+                } else {
+                    TopAppBarDefaults.topAppBarColors()
+                },
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically
@@ -280,26 +292,39 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
                     PrivilegeRouter.isRootGranted()
             }
 
-            // 【v1.5.0 修复 ·「选了 root 却走 DO」】
-            // 旧逻辑只要判定「没有 root」就直接把身份改回 ADB：进程一重启，
-            // requestRootPermission 写在内存里的授权结论就丢了，用户上次选的
-            // root 模式被静默抹掉，软件管理随之退回设备所有者通道。
-            //
-            // 现在：先看设备有没有 root 痕迹（零副作用、不会弹窗），有则真正
-            // 确认一次（已授权时管理器静默放行），确认失败才回落 ADB。
+            // 【1.6.0】ROOT 与 ROOT_SHELL 身份都要把 server 拉成 root（与「用 Root 激活」
+            // 同一条链路 startRootSmart）：否则「选了 root 但模块还是 shell」——
+            // 模块运行按 server 身份，ROOT 档只在命令通道上走 `su -c`。
+            // startRootSmart 内部：只读探测有无 root 痕迹 → 未授权则申请（管理器弹窗）
+            // → 已授权则 `su -M -c` 启动 server；失败保留 NOT_GRANTED 可重试。
             LaunchedEffect(rootGranted, identity) {
-                if (rootGranted || identity != PrivilegeRouter.Identity.ROOT) return@LaunchedEffect
-                val granted = withContext(Dispatchers.IO) {
-                    if (!RootManager.probe(homeContext).hasRoot) {
-                        false
-                    } else {
-                        runCatching { activateViewModel.requestRootPermission() }
-                            .getOrNull()?.isGranted == true
-                    }
+                if (identity == PrivilegeRouter.Identity.ADB) return@LaunchedEffect
+                if (PrivilegeRouter.isServerRoot()) return@LaunchedEffect
+                // 【v6.0 · Bug2 补充】切到 root 前先关掉 adb-only 的挂载层（ShimMount / LinkMount）；
+                // 关不掉就中止切换并退回 ADB 身份，避免留下半关状态。
+                val layersOff = withContext(Dispatchers.IO) {
+                    runCatching { ModuleExecEnv.disableMountLayersBeforeRoot(homeContext) }
+                        .getOrDefault(false)
                 }
-                if (granted) {
+                if (!layersOff) {
+                    identity = PrivilegeRouter.Identity.ADB
+                    PrivilegeRouter.setIdentity(PrivilegeRouter.Identity.ADB)
+                    Toast.makeText(
+                        homeContext,
+                        "关闭 ShimMount / LinkMount 失败，已中止切换并保持 ADB 身份",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@LaunchedEffect
+                }
+                val result = withContext(Dispatchers.IO) {
+                    runCatching { activateViewModel.startRootSmart() }.getOrNull()
+                }
+                val ok = result == ActivateViewModel.ACTIVATE_SUCCESS ||
+                        result == ActivateViewModel.ACTIVATE_PROCESS ||
+                        PrivilegeRouter.isServerRoot()
+                if (ok) {
                     activateViewModel.refreshAllStates()
-                } else {
+                } else if (!rootGranted) {
                     // 【v1.5.1 · 需求①】不再「静默」退回：明确告诉用户为什么变回 ADB。
                     identity = PrivilegeRouter.Identity.ADB
                     PrivilegeRouter.setIdentity(PrivilegeRouter.Identity.ADB)
@@ -355,6 +380,8 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
                         TextButton(
                             onClick = {
                                 pendingIdentity = null
+                                // 【v6.0 · Bug2 补充】记下切换前的身份：关挂载层失败时要退回来。
+                                val previousIdentity = identity
                                 // 【修复 ·「切身份后重进还是旧身份」】
                                 // 旧实现是 setIdentity() → SharedPreferences.apply()（异步落盘），
                                 // 紧接着就 killProcess 重启；写入可能还没进磁盘，重启后读回旧值。
@@ -371,11 +398,31 @@ fun HomeScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelGloba
                                 }
                                 identity = pending
                                 homeScope.launch {
-                                    // root-shell 需要先把 server 拉成 root，再重启，
+                                    // 【1.6.0】root / root-shell 都要先把 server 拉成 root，再重启，
                                     // 否则重启后仍是旧的 server 身份（沿用原有链路）。
-                                    if (pending == PrivilegeRouter.Identity.ROOT_SHELL &&
+                                    val needsRootServer =
+                                        pending == PrivilegeRouter.Identity.ROOT_SHELL ||
+                                                pending == PrivilegeRouter.Identity.ROOT
+                                    if (needsRootServer &&
                                         !PrivilegeRouter.isServerRoot()
                                     ) {
+                                        // 【v6.0 · Bug2 补充】切 root 前先关掉 adb-only 的挂载层；
+                                        // 关不掉就把身份偏好退回切换前并中止重启。
+                                        val layersOff = withContext(Dispatchers.IO) {
+                                            runCatching {
+                                                ModuleExecEnv.disableMountLayersBeforeRoot(homeContext)
+                                            }.getOrDefault(false)
+                                        }
+                                        if (!layersOff) {
+                                            PrivilegeRouter.setIdentitySync(previousIdentity)
+                                            identity = previousIdentity
+                                            Toast.makeText(
+                                                homeContext,
+                                                "关闭 ShimMount / LinkMount 失败，已中止切换",
+                                                Toast.LENGTH_LONG
+                                            ).show()
+                                            return@launch
+                                        }
                                         runCatching { activateViewModel.startRootSmart() }
                                     }
                                     restartApplication(homeContext)
@@ -1202,13 +1249,19 @@ private fun MetaDivider() {
  * 只有「临时」需要本地化（三语），其余是各管理器自己的技术名，保持原样。
  */
 @Composable
-private fun rootModeTag(status: RootManager.Status): String = when (status.mode) {
-    RootManager.WorkMode.MAGIC_MOUNT -> "Magic Mount"
-    RootManager.WorkMode.KERNEL_PATCH -> "KernelPatch"
-    RootManager.WorkMode.LKM -> "LKM"
-    RootManager.WorkMode.GKI -> "GKI"
-    RootManager.WorkMode.TEMPORARY -> stringResource(R.string.root_mode_temporary)
-    RootManager.WorkMode.NONE -> ""
+private fun rootModeTag(status: RootManager.Status): String {
+    // 【1.6.0】probe 不再判 Kind/WorkMode；冷启动时 rootStatus.mode 可能是 NONE，
+    // 这时读 SharedPreferences 里的指纹兜底，否则身份条会退化成没有模式的「root」。
+    val mode = status.mode.takeIf { it != RootManager.WorkMode.NONE }
+        ?: RootManager.rememberedStatus().mode
+    return when (mode) {
+        RootManager.WorkMode.MAGIC_MOUNT -> "Magic Mount"
+        RootManager.WorkMode.KERNEL_PATCH -> "KernelPatch"
+        RootManager.WorkMode.LKM -> "LKM"
+        RootManager.WorkMode.GKI -> "GKI"
+        RootManager.WorkMode.TEMPORARY -> stringResource(R.string.root_mode_temporary)
+        RootManager.WorkMode.NONE -> ""
+    }
 }
 
 /**

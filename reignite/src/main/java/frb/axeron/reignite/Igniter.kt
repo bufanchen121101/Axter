@@ -38,6 +38,31 @@ object Igniter {
     // 每模块独立规则表（方案：每个模块一份 map.txt / binder.txt）
     private val SHIMMOUNT_RULES = File(SHIMMOUNT_DIR, "rules")
 
+    // ===============================
+    // 【1.6.0 · LinkMount】运行时注入（命令层）
+    // ===============================
+    // LinkMount 没有 LD_PRELOAD / 映射规则，只在运行时把 $BASE/bin 前置进 PATH
+    // 并带上 AXM_ID：模块脚本里的 settings put/delete、pm disable/enable 会被
+    // cmd 包装器先把「原值」记进 $BASE/state/<id>.ledger（s/p 行），再原样真写；
+    // 卸载时 `linkmount unmount` 按账本还原。
+    // 开关标记 $AXERONDIR/linkmount/enabled 由 App 侧 `linkmount.sh on/off` 落/删。
+    private val LINKMOUNT_ENABLED = File("$AXERONDIR/linkmount/enabled")
+    private val LINKMOUNT_BIN = File("$AXERONDIR/linkmount/bin")
+    private val LINKMOUNT_CMD = File(LINKMOUNT_BIN, "cmd")
+    private val LINKMOUNT_RULES = File("$AXERONDIR/linkmount/rules")
+    // ===============================
+    // 【1.6.0 · 全局安全设置】运行时注入（命令层）
+    // ===============================
+    // 独立安全层：开关标记 `security/enabled` 与 `security/bin/cmd` 都在才注入。
+    // 与 ShimMount / LinkMount 的唯一共用点就是 PATH 顺序：安全 bin 必须排最前
+    // （安全 bin → ShimMount/LinkMount bin → 系统）。关闭时一个变量都不加。
+    private val SECURITY_DIR = File("$AXERONDIR/security")
+    private val SECURITY_ENABLED = File(SECURITY_DIR, "enabled")
+    private val SECURITY_BIN = File(SECURITY_DIR, "bin")
+    private val SECURITY_CMD = File(SECURITY_BIN, "cmd")
+    // 【v5.7 · 禁写路径文件层】安全库（LD_PRELOAD，必须排最前）与策略文件。
+    private val SECURITY_LIB = File(SECURITY_DIR, "lib/libsec.so")
+    private val SECURITY_POLICY = File(SECURITY_DIR, "policy.conf")
     private var DEBUG = false
 
     // ===============================
@@ -355,6 +380,10 @@ object Igniter {
 
     /** 开关是否打开（引擎标记文件，唯一判据）。 */
     private fun shimEnabled(): Boolean = SHIMMOUNT_ENABLED.isFile
+    /** 【1.6.0 · LinkMount】开关是否打开（`linkmount.sh on` 落的标记文件）。 */
+    private fun linkEnabled(): Boolean = LINKMOUNT_ENABLED.isFile
+    /** 【1.6.0 · 全局安全设置】是否生效（标记文件 + bin/cmd 都在）。 */
+    private fun secEnabled(): Boolean = SECURITY_ENABLED.isFile && SECURITY_CMD.isFile
 
     /**
      * 每模块规则文件（方案：每个模块自己的 map.txt / binder.txt）。
@@ -367,34 +396,97 @@ object Igniter {
         return File(SHIMMOUNT_RULES, name + suffix)
     }
 
+    /** 【v5.8】LD_PRELOAD 加载自检：带库起一个最小 shell 成功才挂（坏库=带预加载的 sh 全起不来）。 */
+    private fun secLibUsable(): Boolean = try {
+        val pb = ProcessBuilder("/system/bin/sh", "-c", ":")
+        pb.environment()["LD_PRELOAD"] = SECURITY_LIB.absolutePath
+        pb.redirectErrorStream(true)
+        pb.redirectOutput(java.io.File("/dev/null"))
+        pb.start().waitFor() == 0
+    } catch (_: Throwable) {
+        false
+    }
+
     /** 常驻脚本里的映射注入（写在单引号内，只能用双引号）。 */
     private fun shimPrefix(name: String? = null): String {
-        if (!shimEnabled()) return ""
-        val sb = StringBuilder()
-        if (SHIMMOUNT_SO.isFile) {
-            val mapFile = moduleRule(name, ".map", SHIMMOUNT_MAP)
-            sb.append("export LD_PRELOAD=\"${SHIMMOUNT_SO.absolutePath}\"; ")
-            sb.append("export AXM_WRITE=\"real\"; ")
-            sb.append("export AXM_MAP=\"${mapFile.absolutePath}\"; ")
+        val mount = shimMountPrefix(name)
+        // 【1.6.0 · 全局安全设置】后执行的前置排最前：安全 bin → 挂载层 bin → 系统。
+        if (!secEnabled()) return mount
+        val sb = StringBuilder(mount)
+        // 【Bug1】只有安全层生效（挂载层没给 AXM_ID）时补齐本模块 ID：
+        // 安全层的假值按模块存 `security/state/view.<AXM_ID>.tsv`，
+        // 缺 AXM_ID 会落到共享的 `view._.tsv`（模块之间互相读到对方的假值）。
+        if (!name.isNullOrBlank()) sb.append("export AXM_ID=\"$name\"; ")
+        // 【v5.7 · 禁写路径文件层】LD_PRELOAD 里安全库必须排最前（先看用户原始路径，再交给
+        // ShimMount 的映射层；顺序反过来 denied 路径已被映射成 realdir → 漏拦）。
+        // 用 `${LD_PRELOAD:+ $LD_PRELOAD}` 自拼接 → 必须写在挂载前缀之后才排得到最前。
+        // `[ -f ]` 保护：库缺失时不盲目挂（bionic 预加载找不到文件会起不来）。
+        if (SECURITY_LIB.isFile) {
+            // 【v5.8】加载自检：带 LD_PRELOAD 起一个最小 shell 成功才挂（坏库=所有 sh 起不来）。
+            sb.append("if [ -f \"${SECURITY_LIB.absolutePath}\" ] && LD_PRELOAD=\"${SECURITY_LIB.absolutePath}\" /system/bin/sh -c : >/dev/null 2>&1; then export LD_PRELOAD=\"${SECURITY_LIB.absolutePath}\"\${LD_PRELOAD:+ \$LD_PRELOAD}; export AXM_SEC_POLICY=\"${SECURITY_POLICY.absolutePath}\"; fi; ")
         }
-        if (SHIMMOUNT_CMD.isFile) {
-            val binderFile = moduleRule(name, ".binder", SHIMMOUNT_BINDER)
-            sb.append("export AXM_BINDER_MAP=\"${binderFile.absolutePath}\"; ")
-            sb.append("export PATH=\"${SHIMMOUNT_BIN.absolutePath}\":\$PATH; ")
-        }
-        // AXM_ID：模块脚本里的 `settings put/delete` 由命令层改写进本模块的 binder 规则，
-        // 不写 system_server；卸载删规则即回真值（没有账本）。
-        if (!name.isNullOrBlank()) {
-            sb.append("export AXM_ID=\"$name\"; ")
-            sb.append("export AXM_RULES=\"${File(SHIMMOUNT_DIR, "rules").absolutePath}\"; ")
-            sb.append("export AXM_ENGINE=\"${SHIM_ENGINE.absolutePath}\"; ")
-        }
+        sb.append("export PATH=\"${SECURITY_BIN.absolutePath}\":\$PATH; ")
         return sb.toString()
+    }
+    /** 挂载层（ShimMount / LinkMount）的常驻脚本前缀（与安全层无关）。 */
+    private fun shimMountPrefix(name: String? = null): String {
+        if (shimEnabled()) {
+            val sb = StringBuilder()
+            if (SHIMMOUNT_SO.isFile) {
+                val mapFile = moduleRule(name, ".map", SHIMMOUNT_MAP)
+                sb.append("export LD_PRELOAD=\"${SHIMMOUNT_SO.absolutePath}\"; ")
+                sb.append("export AXM_WRITE=\"real\"; ")
+                sb.append("export AXM_MAP=\"${mapFile.absolutePath}\"; ")
+            }
+            if (SHIMMOUNT_CMD.isFile) {
+                val binderFile = moduleRule(name, ".binder", SHIMMOUNT_BINDER)
+                sb.append("export AXM_BINDER_MAP=\"${binderFile.absolutePath}\"; ")
+                sb.append("export PATH=\"${SHIMMOUNT_BIN.absolutePath}\":\$PATH; ")
+            }
+            // AXM_ID：模块脚本里的 `settings put/delete` 由命令层改写进本模块的 binder 规则，
+            // 不写 system_server；卸载删规则即回真值（没有账本）。
+            if (!name.isNullOrBlank()) {
+                sb.append("export AXM_ID=\"$name\"; ")
+                sb.append("export AXM_RULES=\"${File(SHIMMOUNT_DIR, "rules").absolutePath}\"; ")
+                sb.append("export AXM_ENGINE=\"${SHIM_ENGINE.absolutePath}\"; ")
+            }
+            return sb.toString()
+        }
+        // 【1.6.0 · LinkMount】只注入命令层：PATH 前置 $BASE/bin（cmd 包装器）+ AXM_ID。
+        // 没有 LD_PRELOAD / 映射规则；包装器只把 settings/pm 写操作的原值记进本模块账本。
+        if (linkEnabled() && LINKMOUNT_CMD.isFile) {
+            val sb = StringBuilder()
+            sb.append("export PATH=\"${LINKMOUNT_BIN.absolutePath}\":\$PATH; ")
+            if (!name.isNullOrBlank()) {
+                sb.append("export AXM_ID=\"$name\"; ")
+                sb.append("export AXM_RULES=\"${LINKMOUNT_RULES.absolutePath}\"; ")
+                sb.append("export AXM_ENGINE=\"${ENGINE.absolutePath}\"; ")
+            }
+            return sb.toString()
+        }
+        return ""
     }
 
     /** ProcessBuilder 版的映射注入（PATH 由 [shimEnvWithPath] 统一拼，这里不碰）。 */
     private fun shimEnv(name: String? = null): Map<String, String> {
-        if (!shimEnabled()) return emptyMap()
+        if (!shimEnabled()) {
+            // 【1.6.0 · LinkMount】命令层注入：只给 AXM_ID / AXM_RULES / AXM_ENGINE，
+            // PATH 由 [shimEnvWithPath] 统一拼接。
+            if (linkEnabled() && LINKMOUNT_CMD.isFile && name != null && name.isNotBlank()) {
+                val env = mutableMapOf<String, String>()
+                env["AXM_ID"] = name
+                env["AXM_RULES"] = LINKMOUNT_RULES.absolutePath
+                env["AXM_ENGINE"] = ENGINE.absolutePath
+                return env
+            }
+            // 【Bug1】挂载层没给 AXM_ID 但安全层生效时补齐：否则安全层假值落到共享 view._.tsv
+            if (secEnabled() && name != null && name.isNotBlank()) {
+                val env = mutableMapOf<String, String>()
+                env["AXM_ID"] = name
+                return env
+            }
+            return emptyMap()
+        }
         val env = mutableMapOf<String, String>()
         if (SHIMMOUNT_SO.isFile) {
             env["LD_PRELOAD"] = SHIMMOUNT_SO.absolutePath
@@ -415,9 +507,32 @@ object Igniter {
     /** postFsData 用：映射变量 + 命令层目录前置的 PATH。 */
     private fun shimEnvWithPath(name: String? = null): Map<String, String> {
         val env = shimEnv(name).toMutableMap()
-        if (env.isNotEmpty() && SHIMMOUNT_CMD.isFile) {
-            val path = System.getenv("PATH") ?: "/system/bin"
-            env["PATH"] = SHIMMOUNT_BIN.absolutePath + ":" + path
+        val path = System.getenv("PATH") ?: "/system/bin"
+        val mountBin = when {
+            shimEnabled() && SHIMMOUNT_CMD.isFile -> SHIMMOUNT_BIN.absolutePath
+            linkEnabled() && LINKMOUNT_CMD.isFile -> LINKMOUNT_BIN.absolutePath
+            else -> null
+        }
+        if (secEnabled()) {
+            // 【1.6.0 · 全局安全设置】安全 bin 排最前：安全 bin → 挂载层 bin → 系统。
+            env["PATH"] = if (mountBin != null) {
+                SECURITY_BIN.absolutePath + ":" + mountBin + ":" + path
+            } else {
+                SECURITY_BIN.absolutePath + ":" + path
+            }
+            // 【v5.7 · 禁写路径文件层】安全库排在 LD_PRELOAD 最前（ShimMount 映射层在后）。
+            // 【v5.8】挂之前先自检（带库起一个最小 shell 成功才挂；坏库=所有 sh 起不来）。
+            if (SECURITY_LIB.isFile && secLibUsable()) {
+                val prev = env["LD_PRELOAD"]
+                env["LD_PRELOAD"] = if (prev.isNullOrBlank()) {
+                    SECURITY_LIB.absolutePath
+                } else {
+                    SECURITY_LIB.absolutePath + " " + prev
+                }
+                env["AXM_SEC_POLICY"] = SECURITY_POLICY.absolutePath
+            }
+        } else if (env.isNotEmpty() && mountBin != null) {
+            env["PATH"] = mountBin + ":" + path
         }
         return env
     }

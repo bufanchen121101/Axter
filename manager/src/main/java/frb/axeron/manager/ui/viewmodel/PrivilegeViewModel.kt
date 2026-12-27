@@ -41,7 +41,13 @@ class PrivilegeViewModel(application: Application) : AndroidViewModel(applicatio
     var showSystem by mutableStateOf(false)
 
     val privilegeList by derivedStateOf {
-        val currentSearch = search
+        // 【v1.6.2 修复 · 搜索框只有空白时绕过「显示系统应用」过滤】
+        // 旧实现直接对原始字符串 `search.isEmpty()` 判断。只要搜索框里有一个空格
+        // （空白字符在界面上看不见，placeholder 又因「非空」而隐藏，看起来还是空框），
+        // 就会走进下面的搜索分支 —— 该分支为了「能搜到系统应用」不再按 FLAG_SYSTEM 过滤，
+        // 于是整机 400+ 个应用（含全部系统应用）被列出来，而「显示系统应用」开关仍是关闭。
+        // 现在统一用 trim 后的关键字：纯空白 = 没有搜索。匹配也只用 trimmed 值。
+        val currentSearch = search.trim()
         val allPrivileges = privileges.values
 
         if (currentSearch.isEmpty()) {

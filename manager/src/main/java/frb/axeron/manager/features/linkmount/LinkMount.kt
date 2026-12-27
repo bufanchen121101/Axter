@@ -1,6 +1,7 @@
 package frb.axeron.manager.features.linkmount
 
 import android.content.Context
+import android.util.Log
 import frb.axeron.api.AxeronPluginService
 import frb.axeron.manager.features.shimmount.ShimMount
 import frb.axeron.server.PluginInfo
@@ -29,6 +30,7 @@ import frb.axeron.server.PluginInfo
  */
 object LinkMount {
 
+    private const val TAG = "LinkMount"
     private const val PREF = "linkmount"
     private const val KEY_ENABLED = "enabled"
 
@@ -44,8 +46,125 @@ object LinkMount {
             .edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
 
+    /**
+     * 【v6.0 · Bug2】【v6.1 · Bug1】注入端判据：磁盘标记 `$BASE/enabled` + 命令层包装器 `$BASE/bin/cmd` 都在。
+     *
+     * App 的 uid 进不去 shell 的 user_de 目录（700），只能借 shell 通道 stat。
+     *
+     * 【v6.1 · Bug1】三态返回值：
+     *  - null  = 通道不可用 / 命令失败（状态未知，调用方不得据此改写界面状态）；
+     *  - true  = 就绪（标记与关键文件都在）；
+     *  - false = 通道可用但标记/文件缺失。
+     */
+    private suspend fun markerReady(): Boolean? {
+        val q = { s: String -> LinkMountEngine.quoteForShell(s) }
+        val cmd = "if [ -f " + q(LinkMountEngine.BASE + "/enabled") + " ] && [ -x " +
+                q(LinkMountEngine.BASE + "/bin/cmd") + " ]; then echo LM_READY; fi"
+        val r = LinkMountEngine.shell(cmd, 8_000L)
+        if (r.isFailure) return null
+        return (r.getOrNull() ?: "").contains("LM_READY")
+    }
+
+    /**
+     * 【v6.0 · Bug2】注入端统一判定：
+     * prefs（界面状态）+ marker + 关键文件 + isSupported() 同时成立才算生效。
+     *
+     * UI 侧仍用 [isEnabled]；root 模式下 [isSupported] 为 false → 不注入。
+     */
+    suspend fun isActive(context: Context): Boolean =
+        isSupported() && isEnabled(context) && markerReady() == true
+
+    /**
+     * 【v6.0 · Bug2】【v6.1 · Bug1】启动同步：prefs（界面状态）↔ 磁盘 marker（注入端唯一判据）对齐，幂等。
+     *
+     *  - 通道不可用（markerReady 返回 null）→ 不改 prefs，直接返回（下次再同步）；
+     *  - prefs = true 但 marker / 关键文件缺失 → 重新部署引擎并 `on`；失败只记日志、不回置 prefs
+     *    （避免把「通道暂时失败」当成「用户关了」导致开关被误关）；
+     *  - prefs = false 但 marker 还在 → 跑 `off` 清残留（旧版本 / 清数据留下的），失败直接删标记兜底。
+     * root 模式（isSupported = false）不动磁盘，返回 false。
+     */
+    suspend fun syncSwitchWithMarker(context: Context): Boolean {
+        if (!isSupported()) return false
+        val enabled = isEnabled(context)
+        val ready = markerReady()
+        if (ready == null) {
+            Log.w(TAG, "syncSwitchWithMarker: shell channel unavailable, keep prefs")
+            return false
+        }
+        if (enabled) {
+            if (ready) return true
+            val deployed = runCatching { LinkMountEngine.ensureDeployed(context) }.getOrNull()
+            if (deployed == null || deployed.isFailure) {
+                Log.w(TAG, "syncSwitchWithMarker: deploy failed, keep prefs")
+                return false
+            }
+            val on = runCatching { LinkMountEngine.run("on") }.getOrNull()
+            if (on == null || on.isFailure) {
+                Log.w(TAG, "syncSwitchWithMarker: on failed, keep prefs")
+                return false
+            }
+            if (markerReady() != true) {
+                Log.w(TAG, "syncSwitchWithMarker: marker not ready after on, keep prefs")
+                return false
+            }
+            return true
+        }
+        if (ready) {
+            runCatching { LinkMountEngine.run("off") }
+            if (markerReady() == true) {
+                val q = { s: String -> LinkMountEngine.quoteForShell(s) }
+                runCatching { LinkMountEngine.shell("rm -f " + q(LinkMountEngine.BASE + "/enabled"), 8_000L) }
+            }
+        }
+        return false
+    }
+
     /** 开关是否可用（只用 adb / shell 工作模式）。 */
     fun isSupported(): Boolean = LinkMountEngine.isSupported()
+
+    /**
+     * 【v5.9】运行时注入用的环境前缀（命令层）。
+     *
+     * 与 Igniter / functions.sh 的 LinkMount 分支一字不差：只前置 PATH 与 AXM_*，
+     * 不碰 LD_PRELOAD（LinkMount 没有文件映射库）。
+     * `dirId` 为空时不输出 `AXM_*`（只给 PATH 前缀）。
+     */
+    fun envPrefix(dirId: String? = null): String {
+        val q = { s: String -> LinkMountEngine.quoteForShell(s) }
+        return buildString {
+            append("export PATH=").append(q(LinkMountEngine.BASE + "/bin")).append(":\$PATH; ")
+            if (!dirId.isNullOrBlank()) {
+                append("export AXM_ID=").append(q(dirId)).append("; ")
+                append("export AXM_RULES=").append(q(LinkMountEngine.BASE + "/rules")).append("; ")
+                append("export AXM_ENGINE=").append(q(LinkMountEngine.ENGINE)).append("; ")
+            }
+        }
+    }
+
+    /**
+     * 【1.6.0】同步引擎侧开关标记（幂等）。
+     *
+     * App 的 SharedPreferences 是开关真源；引擎靠 `$BASE/enabled` 标记决定
+     * Igniter 是否给模块注入 PATH/AXM_ID。旧版本只写过 prefs、没落标记 ——
+     * 这里按 prefs 补一次 `on`，保证升级上来的 LinkMount 用户运行时也能拿到命令层。
+     */
+    private suspend fun syncEngineSwitch(context: Context) {
+        if (isEnabled(context)) runCatching { LinkMountEngine.run("on") }
+    }
+
+    /**
+     * 【v5.2】按 prefs 补齐引擎侧开关 + 命令层（幂等）。
+     *
+     * Flash 安装前调用：旧版升级上来时 prefs=true 但 `$BASE/enabled` / `bin/cmd`
+     * 可能还没生成 → functions.sh 在安装期就注入不到 LinkMount 命令层。
+     */
+    suspend fun ensureEngineSwitch(context: Context) {
+        if (!isEnabled(context) || !isSupported()) return
+        runCatching {
+            LinkMountEngine.ensureDeployed(context)
+            LinkMountEngine.run("on")
+        }
+    }
 
     /**
      * 打开 LinkMount：把所有模块标记为「已卸载」。
@@ -66,6 +185,14 @@ object LinkMount {
         }
         LinkMountEngine.ensureDeployed(context).exceptionOrNull()?.let {
             return Outcome(false, it.message ?: "引擎部署失败")
+        }
+        // 【1.6.0】落开关标记 $BASE/enabled + 命令层包装器（Igniter 据此注入 PATH/AXM_ID）
+        val on = LinkMountEngine.run("on")
+        if (on.isFailure) {
+            return Outcome(
+                false,
+                "打开 LinkMount 失败：" + (on.exceptionOrNull()?.message ?: "引擎拒绝")
+            )
         }
 
         var done = 0
@@ -114,7 +241,11 @@ object LinkMount {
             if (unmounted.isSuccess && unpacked && restored) moved++ else failed++
         }
         // 【v4】中途失败不关开关：保留开启状态，用户才能再点一次「关闭」重试没还原完的模块。
-        if (failed == 0) setEnabled(context, false)
+        if (failed == 0) {
+            setEnabled(context, false)
+            // 【1.6.0】删开关标记 + 命令层：关闭后 Igniter 不再注入 PATH/AXM_ID
+            LinkMountEngine.run("off")
+        }
         val msg = buildString {
             if (failed == 0) append("已关闭 LinkMount：") else append("关闭 LinkMount 未完成：")
             append(moved)
@@ -122,6 +253,34 @@ object LinkMount {
             if (failed > 0) append("，").append(failed).append(" 个未还原成功（开关保持开启，可重试）")
         }
         return Outcome(true, msg)
+    }
+
+    /**
+     * 【1.6.0 · v5.3】强制恢复：账本里出现无法还原的行（包不存在 / 权限被拒 / 备份丢失）时，
+     * 普通「关闭」会一直失败（开关关不掉）；这里尽力还原能还原的、丢弃剩余账目、清掉残留，
+     * 把状态拉回「未开启 LinkMount」。
+     *
+     * 引擎 `force all` 永远返回 0（失败数写在输出里），所以无论成败都把 App 开关置为关闭。
+     * 模块的 remove 标记保留（那是「已卸载」状态，不归这里清）。
+     */
+    suspend fun forceRecover(context: Context): Outcome {
+        LinkMountEngine.ensureDeployed(context)
+        val r = LinkMountEngine.run("force", "all", timeoutMs = 120_000L)
+        setEnabled(context, false)
+        if (r.isFailure) {
+            return Outcome(false, "强制恢复失败：" + (r.exceptionOrNull()?.message ?: ""))
+        }
+        val out = r.getOrNull().orEmpty()
+        val ok = Regex("ok=(\\d+)").find(out)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val fail = Regex("fail=(\\d+)").find(out)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        val fails = out.lineSequence().map { it.trim() }
+            .filter { it.startsWith("FAIL") }.take(3).toList()
+        return if (fail == 0) {
+            Outcome(true, "LinkMount 已强制恢复（已清理 $ok 个模块）")
+        } else {
+            val detail = if (fails.isEmpty()) "" else "：" + fails.joinToString("；")
+            Outcome(false, "强制恢复完成但仍有 $fail 项失败$detail")
+        }
     }
 
     /**
@@ -153,6 +312,7 @@ object LinkMount {
         LinkMountEngine.ensureDeployed(context).exceptionOrNull()?.let {
             return Outcome(false, it.message ?: "引擎部署失败")
         }
+        syncEngineSwitch(context)
 
         val packed = LinkMountEngine.run(
             "pack", plugin.dirId, LinkMountEngine.pluginPath(plugin.dirId)
@@ -166,7 +326,11 @@ object LinkMount {
             // 已挂载（ledger 在）时不 verify：verify 会把挂载态必然存在的 .axmorig
             // 误报成冲突，而 mount 自己会幂等 skip。
             val state = LinkMountEngine.run("check", plugin.dirId).getOrNull().orEmpty()
-            val alreadyMounted = state.lineSequence().any { it.trim() == "MOUNTED" }
+            // 【v5.1】旧版（v3）账本也报 LEDGER：同样说明「已挂载过」，verify 要跳过
+            val alreadyMounted = state.lineSequence().any {
+                val t = it.trim()
+                t == "MOUNTED" || t == "LEDGER"
+            }
             if (!alreadyMounted) {
                 val verified = LinkMountEngine.run("verify", plugin.dirId)
                 if (verified.isFailure) {
@@ -203,6 +367,7 @@ object LinkMount {
         if (plugin.backup) return Outcome(true)
         // 引擎可能被外部清理掉；这里先自愈部署，避免后面误判成"还原失败"而卡住卸载。
         LinkMountEngine.ensureDeployed(context)
+        syncEngineSwitch(context)
 
         // 【修复】不再只看开关。
         // 开关中途被关掉、或换版本后 SharedPreferences 丢失时，模块目录仍在挂载区、
@@ -252,6 +417,7 @@ object LinkMount {
         LinkMountEngine.ensureDeployed(context).exceptionOrNull()?.let {
             return Outcome(false, it.message ?: "引擎部署失败")
         }
+        syncEngineSwitch(context)
         val packed = LinkMountEngine.run(
             "pack", dirId, LinkMountEngine.pluginPath(dirId)
         )
@@ -294,6 +460,7 @@ object LinkMount {
         LinkMountEngine.ensureDeployed(context).exceptionOrNull()?.let {
             return Outcome(false, it.message ?: "引擎部署失败")
         }
+        syncEngineSwitch(context)
         val check = buildString {
             append("for d in ")
             append(ids.joinToString(" ") { LinkMountEngine.quoteForShell(it) })

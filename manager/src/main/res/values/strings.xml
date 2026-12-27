@@ -728,7 +728,7 @@
     <string name="liquid_glass_press_desc">Bulge and glow slightly when a glass element is pressed.</string>
     <!-- 自定义背景（设置 → 外观） -->
     <string name="custom_background_title">Custom background</string>
-    <string name="custom_background_desc">Pick a photo as the app background. Cards become frosted glass with a soft white edge; text stays readable.</string>
+    <string name="custom_background_desc">Pick a photo as the app background. Normal cards become frosted glass; text stays readable.</string>
     <string name="custom_background_crop_title">Crop background</string>
     <string name="custom_background_crop_hint">Pinch to zoom, drag to move. The frame matches your screen ratio.</string>
     <string name="custom_background_crop_cancel">Cancel</string>
@@ -755,7 +755,16 @@
     <string name="boot_start_discovering_port">Discovering the wireless debugging port…</string>
     <string name="boot_start_connecting">Connecting to 127.0.0.1…</string>
     <string name="boot_start_retrying">Retrying…</string>
+    <string name="boot_start_waiting_wifi">Waiting for Wi-Fi…</string>
+    <string name="boot_start_wifi_not_trusted">This Wi-Fi has not allowed wireless debugging yet. Open Developer options → Wireless debugging and allow it once.</string>
     <string name="boot_start_success">Axter is up.</string>
+    <string name="boot_start_last_title">Last boot start</string>
+    <string name="boot_start_last_none">No boot start recorded yet.</string>
+    <string name="boot_start_last_starting">Started, result pending…</string>
+    <string name="boot_start_last_ok">Succeeded</string>
+    <string name="boot_start_last_no_wifi">Failed: Wi-Fi not ready</string>
+    <string name="boot_start_last_wifi_not_trusted">Failed: this Wi-Fi has not allowed wireless debugging</string>
+    <string name="boot_start_last_failed">Failed</string>
     <string name="boot_start_failed">Boot start failed. Tap to open Axter and activate manually.</string>
     <string name="boot_start_autostart_title">Allow auto start</string>
     <string name="boot_start_autostart_desc">Some system skins block boot broadcasts. Open the auto-start list and allow Axter.</string>
@@ -969,4 +978,38 @@
     <string name="reboot_confirm_title">Reboot device?</string>
     <string name="reboot_confirm_body">The device will reboot immediately. Unsaved work will be lost.</string>
     <string name="root_shell_start_failed">Failed to start the server as root</string>
+    <!-- 【v1.6.0 · DO API 授权】 -->
+    <string name="do_api_manage_button">Manage authorized APIs</string>
+    <string name="do_api_dialog_title">Device Owner API authorization</string>
+    <string name="do_api_dialog_desc">Checked APIs cannot be called by this app. Checking nothing means no restriction.</string>
+    <string name="do_api_scope_package_fmt">This app only: %1$s (direct Binder / Dhizuku calls)</string>
+    <string name="do_api_search_hint">Search API id…</string>
+    <string name="do_api_group_cmd">Shell commands (cmd:)</string>
+    <string name="do_api_group_dpm">DevicePolicyManager methods (dpm:, hidden APIs included)</string>
+    <string name="do_api_blocked_count">Blocked: %1$d</string>
+    <string name="do_api_empty_result">No matching API</string>
+    <string name="do_api_saved">Authorization list saved</string>
+    <string name="do_api_entry_desc">APIs this app may call as Device Owner (checked = blocked)</string>
+    <string name="shell_api_manage_button">Customize shell APIs</string>
+    <string name="shell_api_inline_entry">Manage API calls</string>
+    <string name="shell_api_entry_desc">Shell APIs this app may call (checked = blocked)</string>
+    <string name="shell_api_dialog_title">Customize shell APIs</string>
+    <string name="shell_api_dialog_desc">Shell APIs above: checked = denied. Android permissions below: checked = granted. Checking nothing means no restriction. The list takes effect once the app is granted shell access.</string>
+    <string name="shell_api_exec_uid_title">Executing identity (uid)</string>
+    <string name="shell_api_exec_root">Root (0)</string>
+    <string name="shell_api_exec_system">System (1000)</string>
+    <string name="shell_api_exec_shell">Shell (2000)</string>
+    <string name="shell_api_search_hint">Search API…</string>
+    <string name="shell_api_blocked_count">Blocked: %1$d</string>
+    <string name="shell_api_allow_binder_title">Allow arbitrary Binder forwarding (transactRemote)</string>
+    <string name="shell_api_allow_binder_desc">When off, transactRemote is denied. It can forward transactions to any system service and bypass the per-API list, so it must be off by default.</string>
+    <string name="shell_api_perm_section">Android permissions (checked = grant)</string>
+    <string name="shell_api_perm_section_hint">ADB uses the ADB channel; ROOT/ROOT-SHELL uses root. System protection may prevent these from taking effect.</string>
+    <string name="shell_api_perm_type">%1$s · may not take effect</string>
+    <string name="shell_api_applying">Working…</string>
+    <string name="shell_api_saved">Shell API authorization saved</string>
+    <string name="shell_exec_uid_entry_title">Root execution UID</string>
+    <string name="shell_exec_uid_entry_desc">Real uid used when this app runs commands through the shell service (default 2000)</string>
+    <string name="shell_exec_uid_root_only">Root is not available; only Shell (2000) can be used</string>
+    <string name="shell_exec_uid_saved">Execution UID saved</string>
 </resources>

@@ -1,10 +1,10 @@
 val apiVersionMajor = 1
-val apiVersionMinor = 5
+val apiVersionMinor = 6
 val apiVersionPatch = 0
 // 语义化版本号：放弃 major*10000 + minor*1000 + patch 的数字拼接法，
 // 版本号统一用 1.1.0。versionCode 改为简单递增整数。
-// 当前对外版本：1.5.0（versionCode 15026）。
-val apiVersionName = "1.5.0"
+// 当前对外版本：1.6.0（versionCode 16000）。
+val apiVersionName = "1.6.0"
 // v1.4.0（versionCode 12，当前开发版本）：
 //  - 新增「模块开发 / AI 辅助」（入口在模块页顶部），可新建工程、编辑文件、导出可安装 zip、
 //    让 AI 直接产出模块文件；
@@ -16,7 +16,8 @@ val apiVersionName = "1.5.0"
 // versionCode 采用「主*10000 + 次*1000 + 修」的数字形式（14100），
 // 与旧版 12 相比单调递增，可直接覆盖安装。
 // 【v1.5.0】以 1.4.1 出包源（2c5940e）为基线重新起版，versionCode 15000。
-val apiVersionCode = 15026
+// 【v1.6.0】沿用 1.5.0 源码树延续，versionCode 16000。
+val apiVersionCode = 16000
 
 extra["api_version_major"] = apiVersionMajor
 extra["api_version_minor"] = apiVersionMinor

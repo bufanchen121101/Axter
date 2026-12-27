@@ -54,6 +54,7 @@ object AIConfigStore {
      * 现在 UI 只暴露这一个开关，读值取两者之与，写入同时落到两个 key 上，
      * 保证旧的持久化数据（只开了一个）也能被正确归一。
      */
+    // 【v6.1 · Bug3】已废弃：R1 后拦截链路已移除，全仓已无引用（保留字段仅为兼容旧数据）。
     val aiEngineEnabled: Boolean
         get() = _aiMasterEnabled && _isMicroAnalysisEnabled
 

@@ -2,7 +2,7 @@
 # 【版本标记】仅作可读标识：安装器自愈现在按「内容 sha256」比对 APK asset 与设备
 # 上的 functions.sh，不再依赖这一行。改了本脚本内容时仍请顺手把数字 +1，便于排查。
 # 旧文件里也含 `install_plugin` 字样，所以**绝不能**再用 `grep install_plugin` 判定。
-AXM_FUNCS_REV=9
+AXM_FUNCS_REV=10
 # 【自愈】AXERONDIR / AXERONVER 兜底。
 #   本脚本固定位于 $AXERONDIR/bin/functions.sh，若环境变量缺失（服务端环境
 #   注入失败、或经 busybox standalone 启动导致环境为空），这里按脚本自身
@@ -302,6 +302,26 @@ install_plugin() {
   local _SM_BIN="$_SM_DIR/bin"
   local _SM_BINDER="$_SM_DIR/binder.txt"
   local _OLD_PATH="$PATH"
+  # 【1.6.0 · 全局安全设置】独立安全层（命令层 PATH 最前）
+  #   安装期唯一判据：$AXERONDIR/security/enabled 与 security/bin/cmd 都在。
+  #   与挂载层互不污染：只在子进程 PATH 前缀里拼，不动任何挂载变量。
+  # 【v5.7 · 禁写路径文件层】安全库走 LD_PRELOAD（必须排最前）；缺库时只做命令层。
+  local _SEC_DIR="$AXERONDIR/security"
+  local _SEC_BIN="$_SEC_DIR/bin"
+  local _SEC_LIB="$_SEC_DIR/lib/libsec.so"
+  local _SEC_POLICY="$_SEC_DIR/policy.conf"
+  local _SEC_ON=0
+  local _SEC_PREFIX=""
+  local _SEC_LD=""
+  if [ -f "$_SEC_DIR/enabled" ] && [ -x "$_SEC_BIN/cmd" ]; then
+    _SEC_ON=1
+    _SEC_PREFIX="$_SEC_BIN:"
+    # 【v5.8】加载自检：带 LD_PRELOAD 起一个最小 shell 成功才挂（坏库会让所有带预加载的
+    # sh 起不来 → customize.sh rc=1 → 安装失败）。自检不过就只保留命令层。
+    if [ -f "$_SEC_LIB" ] && LD_PRELOAD="$_SEC_LIB" /system/bin/sh -c : >/dev/null 2>&1; then
+      _SEC_LD="$_SEC_LIB"
+    fi
+  fi
   local _SM_ON=0
   if [ -f "$_SM_DIR/enabled" ] && [ -f "$_SM_SO" ] && [ -f "$_SM_ENGINE" ]; then
     # 规则来源（方案只认这两处）：模块的 mount/manifest（或 manifest）；模块自带的 binder.txt
@@ -322,6 +342,23 @@ install_plugin() {
     if [ -x "$_SM_BIN/cmd" ]; then PATH="$_SM_BIN:$PATH"; export PATH; fi
     _SM_ON=1
   fi
+  # 【1.6.0 · LinkMount】ShimMount 未开时：安装期就把命令层注入给 customize
+  #   （v5.1 P0-1：否则安装期 customize 里的 settings put 不入账本）
+  local _LM_DIR="$AXERONDIR/linkmount"
+  local _LM_BIN="$_LM_DIR/bin"
+  local _LM_ON=0
+  if [ "$_SM_ON" = "0" ] && [ -f "$_LM_DIR/enabled" ] && [ -x "$_LM_BIN/cmd" ]; then
+    PATH="$_LM_BIN:$PATH"; export PATH
+    export AXM_ID="$MODID"
+    export AXM_RULES="$_LM_DIR/rules"
+    export AXM_ENGINE="$_LM_DIR/linkmount.sh"
+    _LM_ON=1
+  fi
+  # 【v5.2 §3】auto 路径存在性快照：unzip 之后、customize 之前记 .pre
+  #   pre=1 → mount 记 flag=1（卸载不删）；pre=0 → flag=0（卸载 rm -rf）
+  if [ "$_LM_ON" = "1" ]; then
+    /system/bin/sh "$_LM_DIR/linkmount.sh" snap "$MODID" "$MODPATH" >&2 || true
+  fi
   if [ "$_SM_ON" = "1" ] && [ -f "$MODPATH"/customize.sh ]; then
     # 【进程边界】LD_PRELOAD 只在**进程启动时**被动态链接器读取（方案 01-VFS层 §7.6）：
     # 在当前安装器 shell 里 export 对已经起来的进程完全无效，模块脚本仍然是真写。
@@ -331,22 +368,56 @@ install_plugin() {
     MODPATH="$MODPATH" MODID="$MODID" MODROOT="$MODROOT" TMPDIR="$TMPDIR" \
     AXERONDIR="$AXERONDIR" AXERONBIN="$AXERONBIN" AXERONVER="$AXERONVER" \
     ZIPFILE="$ZIPFILE" BUSYBOX="$BUSYBOX" \
-    LD_PRELOAD="$_SM_SO" AXM_MAP="$_SM_MAP" AXM_BINDER_MAP="$_SM_BINDER" \
+    LD_PRELOAD="${_SEC_LD}${_SEC_LD:+ }$_SM_SO" AXM_SEC_POLICY="$_SEC_POLICY" \
+    AXM_MAP="$_SM_MAP" AXM_BINDER_MAP="$_SM_BINDER" \
     AXM_WRITE="real" \
     AXM_ID="$MODID" AXM_RULES="$_SM_DIR/rules" AXM_ENGINE="$_SM_ENGINE" \
-    PATH="$_SM_BIN:$PATH" \
+    PATH="${_SEC_PREFIX}$_SM_BIN:$PATH" \
     /system/bin/sh -c '. "$1"; . "$2"' sh "$AXERONDIR/bin/functions.sh" "$MODPATH/customize.sh"
     __cust_rc=$?
     if [ "$__cust_rc" != "0" ]; then
+      # 【v5.8】安装失败残留：abort() 只清 $PLUGPATH/$TMPDIR（本脚本内 PLUGPATH 从未赋值），
+      # 半成品的 $MODPATH 留着会被扫描成一张「鬼卡片」——失败即整目录删掉。
+      rm -rf "$MODPATH" "$MODPATH_UPDATE"
+      abort "! customize.sh failed (rc=$__cust_rc)"
+    fi
+  elif [ "$_LM_ON" = "1" ] && [ -f "$MODPATH"/customize.sh ]; then
+    # 【1.6.0 · LinkMount】与 ShimMount 一样另起子进程：PATH 前置命令层 + AXM_ID，
+    # 让 customize.sh 里的 settings/pm 写操作走 wrapper 入账本。
+    MODPATH="$MODPATH" MODID="$MODID" MODROOT="$MODROOT" TMPDIR="$TMPDIR" \
+    AXERONDIR="$AXERONDIR" AXERONBIN="$AXERONBIN" AXERONVER="$AXERONVER" \
+    ZIPFILE="$ZIPFILE" BUSYBOX="$BUSYBOX" \
+    PATH="${_SEC_PREFIX}$_LM_BIN:$PATH" AXM_ID="$MODID" AXM_RULES="$_LM_DIR/rules" \
+    AXM_ENGINE="$_LM_DIR/linkmount.sh" \
+    LD_PRELOAD="${_SEC_LD}${_SEC_LD:+ }${LD_PRELOAD}" AXM_SEC_POLICY="$_SEC_POLICY" \
+    /system/bin/sh -c '. "$1"; . "$2"' sh "$AXERONDIR/bin/functions.sh" "$MODPATH/customize.sh"
+    __cust_rc=$?
+    if [ "$__cust_rc" != "0" ]; then
+      # 【v5.8】安装失败残留：同 SM 分支，失败即删半成品目录，避免「鬼卡片」。
+      rm -rf "$MODPATH" "$MODPATH_UPDATE"
+      abort "! customize.sh failed (rc=$__cust_rc)"
+    fi
+  elif [ "$_SEC_ON" = "1" ] && [ -f "$MODPATH"/customize.sh ]; then
+    # 【1.6.0 · 全局安全设置】挂载层都未开时安全层单独生效：另起子进程把安全 bin 前置。
+    MODPATH="$MODPATH" MODID="$MODID" MODROOT="$MODROOT" TMPDIR="$TMPDIR" \
+    AXERONDIR="$AXERONDIR" AXERONBIN="$AXERONBIN" AXERONVER="$AXERONVER" \
+    ZIPFILE="$ZIPFILE" BUSYBOX="$BUSYBOX" \
+    PATH="$_SEC_BIN:$PATH" AXM_ID="$MODID" \
+    LD_PRELOAD="${_SEC_LD}${_SEC_LD:+ }${LD_PRELOAD}" AXM_SEC_POLICY="$_SEC_POLICY" \
+    /system/bin/sh -c '. "$1"; . "$2"' sh "$AXERONDIR/bin/functions.sh" "$MODPATH/customize.sh"
+    __cust_rc=$?
+    if [ "$__cust_rc" != "0" ]; then
+      # 【v5.8】安装失败残留：同 SM 分支，失败即删半成品目录，避免「鬼卡片」。
+      rm -rf "$MODPATH" "$MODPATH_UPDATE"
       abort "! customize.sh failed (rc=$__cust_rc)"
     fi
   elif [ -f "$MODPATH"/customize.sh ]; then
     . "$MODPATH"/customize.sh
   fi
   # 安装期结束立刻还原：后续步骤（写 update 标记、清理）不受注入影响
-  if [ "$_SM_ON" = "1" ]; then
+  if [ "$_SM_ON" = "1" ] || [ "$_LM_ON" = "1" ] || [ "$_SEC_ON" = "1" ]; then
     PATH=$_OLD_PATH
-    unset LD_PRELOAD AXM_MAP AXM_BINDER_MAP
+    unset LD_PRELOAD AXM_MAP AXM_BINDER_MAP AXM_ID AXM_RULES AXM_ENGINE AXM_SEC_POLICY
   fi
   
   # 【方案24·A】不再删除 customize.sh：sm_auto_rules 恢复/重装时还要扫它里面的

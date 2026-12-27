@@ -351,6 +351,13 @@ fun FlashScreen(
         launch(Dispatchers.IO) {
             // 以「实际待安装对象 pendingFlashIt」为基础（而非导航参数 flashIt）。
             val effective: FlashIt = pendingFlashIt!!
+            // 【v5.2】安装前补齐 LinkMount 引擎开关（enabled 标记 + bin/cmd）：
+            // 旧版升级上来时 prefs=true 但 $BASE/enabled 可能缺失，
+            // 安装期 functions.sh 就注入不到命令层（settings put 不进账本）。
+            if (effective is FlashIt.FlashPlugins) {
+                runCatching { LinkMount.ensureEngineSwitch(context) }
+                    .onFailure { Log.w("FlashScreen", "LinkMount engine switch failed: ${it.message}") }
+            }
             val result = flashIt(
                 effective,
                 onStdout = {

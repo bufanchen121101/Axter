@@ -40,6 +40,23 @@ object DeviceOwnerPrivilege {
     private const val DPM_ROLE_PERMISSION = "android.permission.MANAGE_DEVICE_POLICY_PACKAGE_STATE"
 
     /**
+     * 【v1.6.0 · DO API 授权】`execute()` 的命令表（与下面的 when(command) 分支一致）。
+     *
+     * 用途：授权弹窗动态列出 `cmd:<name>` 项做「禁止调用」勾选，避免在 UI 里再抄一遍命令名。
+     * 一旦 `execute()` 增删命令，请同步这里。
+     */
+    val COMMAND_NAMES: List<String> = listOf(
+        "hide", "unhide", "suspend", "unsuspend", "unsuspend_unhide_enable",
+        "set-anim", "set-global", "set-secure", "cleardata",
+        "grant", "deny", "block-uninstall", "unblock-uninstall",
+        "reboot", "locknow", "org-name", "lock-task",
+        "camera", "keyguard", "statusbar",
+        "user-restrict", "clear-user-restrict", "install-apps", "wipe",
+        "force-stop", "uninstall",
+        "mount", "chmod", "chown", "insmod", "rmmod"
+    )
+
+    /**
      * 获取经 Dhizuku 提升为 Device Owner 身份的 DevicePolicyManager。
      *
      * 仅通过反射 + IBinder 处理 mService 字段（不依赖自定义隐藏接口 stub 的类型），

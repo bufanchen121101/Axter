@@ -313,12 +313,14 @@ class ActivateViewModel : ViewModel() {
             val probed = RootManager.probe(AxeronApplication.axeronApp)
             viewModelScope.launch(Dispatchers.Main) {
                 rootStatus = when {
-                    // 之前已经确认授权过，且设备仍有 root 痕迹 —— 保持已授权
-                    isRootActive && probed.hasRoot -> rootStatus.copy(
-                        state = RootManager.State.GRANTED,
-                        kind = rootStatus.kind.takeIf { it != RootManager.Kind.NONE } ?: probed.kind,
-                        mode = rootStatus.mode.takeIf { it != RootManager.WorkMode.NONE } ?: probed.mode,
-                    )
+                    // 之前已经确认授权过，且设备仍有 root 痕迹 —— 保持已授权。
+                    // 【1.6.0】probe 只回答「有没有 su」，Kind/Version/WorkMode 一律留空，
+                    // 指纹由 mergeFingerprint 从 SharedPreferences 里补回来。
+                    isRootActive && probed.hasRoot ->
+                        RootManager.mergeFingerprint(rootStatus.copy(state = RootManager.State.GRANTED))
+                    // 冷启动：上次已授权过（prefs 有记录）且设备仍有 root 痕迹 —— 恢复 GRANTED + 指纹
+                    probed.hasRoot && RootManager.isGrantedRemembered() ->
+                        RootManager.mergeFingerprint(RootManager.rememberedStatus())
                     // 否则以本次探测结果为准（NO_ROOT / NOT_GRANTED）
                     else -> probed
                 }
@@ -471,11 +473,10 @@ class ActivateViewModel : ViewModel() {
             runCatching { refreshNewPermissionState() }
             viewModelScope.launch(Dispatchers.Main) {
                 rootStatus = when {
-                    isRootActive && probed.hasRoot -> rootStatus.copy(
-                        state = RootManager.State.GRANTED,
-                        kind = rootStatus.kind.takeIf { it != RootManager.Kind.NONE } ?: probed.kind,
-                        mode = rootStatus.mode.takeIf { it != RootManager.WorkMode.NONE } ?: probed.mode,
-                    )
+                    isRootActive && probed.hasRoot ->
+                        RootManager.mergeFingerprint(rootStatus.copy(state = RootManager.State.GRANTED))
+                    probed.hasRoot && RootManager.isGrantedRemembered() ->
+                        RootManager.mergeFingerprint(RootManager.rememberedStatus())
                     else -> probed
                 }
                 isRootActive = rootStatus.isGranted
@@ -862,6 +863,18 @@ class ActivateViewModel : ViewModel() {
         runCatching {
             if (tryActivate) return@withContext ACTIVATE_PROCESS
             setTryToActivate(true)
+            // 【v6.0 · Bug2 补充】切 root 前先关掉 adb-only 的挂载层（ShimMount / LinkMount）。
+            // Home 两处入口已经先检查过一次；这里兜住「用 Root 激活」等其它入口。
+            // 必须在 server 变成 root 之前做：disable 的 ensureDeployed 依赖 adb 模式。
+            val layersOff = runCatching {
+                frb.axeron.manager.features.ModuleExecEnv.disableMountLayersBeforeRoot(
+                    AxeronApplication.axeronApp
+                )
+            }.getOrDefault(false)
+            if (!layersOff) {
+                setTryToActivate(false)
+                return@withContext ACTIVATE_FAILED
+            }
             // 【v1.4.1 修复 · root 启动失效】
             //
             // 旧实现判据是 `Shell.getShell().isRoot`，再 `Shell.cmd(...)` 执行启动命令。
@@ -873,12 +886,26 @@ class ActivateViewModel : ViewModel() {
             // 现在改由 [RootLauncher] 直接用 `su -c` 执行启动命令，不再经过 libsu 的默认
             // builder，也不依赖 libsu 会话状态；失败自动重试一次。
             runCatching { Shell.getCachedShell()?.close() }
-            val ok = RootLauncher.run(Starter.internalCommand)
+            // 【1.6.0】改用 `su -M -c` 启动 server：`-M` 进入全局 mount namespace
+            // （Magisk/KernelSU/APatch 三家都支持；老版本由 RootLauncher 内 fallback
+            // 到 `nsenter -t 1 -m`），server 后续 fork 出的 Igniter / 模块 / 挂载
+            // 全都落在全局 ns，不用再层层 `su`。
+            val ok = RootLauncher.run(Starter.internalCommand, mountNs = true)
             if (ok) {
                 // 【Root 接入】刚确认过 root 可用：写入进程内授权缓存，
                 // 让 PrivilegeRouter / PrivilegedShell 立刻把执行通道切到 root，
                 // 无需等 server 起来后再探测一次。
                 RootManager.markGranted(true)
+                // 【1.6.0】启动成功后再采一次指纹（Kind/WorkMode/Version），
+                // 让激活页 / 主页身份条显示完整的「KernelSU · LKM」这类文案。
+                runCatching { RootManager.fingerprint() }.getOrNull()
+                    ?.takeIf { it.isGranted }
+                    ?.let { fp ->
+                        withContext(Dispatchers.Main) {
+                            rootStatus = fp
+                            isRootActive = true
+                        }
+                    }
                 AxeronSettings.setLastLaunchMode(AxeronSettings.LaunchMethod.ROOT)
                 ACTIVATE_SUCCESS
             } else {

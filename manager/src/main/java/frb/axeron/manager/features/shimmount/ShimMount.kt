@@ -7,6 +7,7 @@ import android.util.Log
 import frb.axeron.api.AxeronPluginService
 import frb.axeron.manager.features.linkmount.LinkMount
 import frb.axeron.manager.features.linkmount.LinkMountEngine
+import frb.axeron.manager.features.security.Security
 import frb.axeron.server.PluginInfo
 import frb.axeron.shared.AxeronApiConstant
 import java.io.IOException
@@ -85,11 +86,85 @@ object ShimMount {
     fun isEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
             .getBoolean(KEY_ENABLED, false)
-
     private fun setEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(PREF, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
+
+    /**
+     * 【v6.0 · Bug2】【v6.1 · Bug1】注入端判据：磁盘标记 `$DIR/enabled` + 关键文件（libaxmmap.so / shimmount.sh）都在。
+     *
+     * App 的 uid 进不去 shell 的 user_de 目录（700），只能借 shell 通道 stat。
+     *
+     * 【v6.1 · Bug1】三态返回值：
+     *  - null  = 通道不可用 / 命令失败（状态未知，调用方不得据此改写界面状态）；
+     *  - true  = 就绪（标记与关键文件都在）；
+     *  - false = 通道可用但标记/文件缺失。
+     */
+    private suspend fun markerReady(): Boolean? {
+        val q = { s: String -> LinkMountEngine.quoteForShell(s) }
+        val cmd = "if [ -f " + q("$DIR/enabled") + " ] && [ -f " + q(SO_PATH) +
+                " ] && [ -f " + q(ShimMountEngine.ENGINE) + " ]; then echo SM_READY; fi"
+        val r = LinkMountEngine.shell(cmd, 8_000L)
+        if (r.isFailure) return null
+        return (r.getOrNull() ?: "").contains("SM_READY")
+    }
+
+    /**
+     * 【v6.0 · Bug2】注入端统一判定：
+     * prefs（界面状态）+ marker + 关键文件 + isSupported() 同时成立才算生效。
+     *
+     * UI 侧仍用 [isEnabled]；root 模式下 [isSupported] 为 false → 不注入。
+     */
+    suspend fun isActive(context: Context): Boolean =
+        isSupported() && isEnabled(context) && markerReady() == true
+
+    /**
+     * 【v6.0 · Bug2】【v6.1 · Bug1】启动同步：prefs（界面状态）↔ 磁盘 marker（注入端唯一判据）对齐，幂等。
+     *
+     *  - 通道不可用（markerReady 返回 null）→ 不改 prefs，直接返回（下次再同步）；
+     *  - prefs = true 但 marker / 关键文件缺失 → 重新部署引擎并 `on`；失败只记日志、不回置 prefs
+     *    （避免把「通道暂时失败」当成「用户关了」导致开关被误关）；
+     *  - prefs = false 但 marker 还在 → 跑 `off` 清残留（旧版本 / 清数据留下的），失败直接删标记兜底。
+     * root 模式（isSupported = false）不动磁盘，返回 false。
+     */
+    suspend fun syncSwitchWithMarker(context: Context): Boolean {
+        if (!isSupported()) return false
+        val enabled = isEnabled(context)
+        val ready = markerReady()
+        if (ready == null) {
+            Log.w(TAG, "syncSwitchWithMarker: shell channel unavailable, keep prefs")
+            return false
+        }
+        if (enabled) {
+            if (ready) return true
+            val deployed = runCatching { ShimMountEngine.ensureDeployed(context) }.getOrNull()
+            if (deployed == null || deployed.isFailure) {
+                Log.w(TAG, "syncSwitchWithMarker: deploy failed, keep prefs")
+                return false
+            }
+            val on = runCatching { ShimMountEngine.run("on") }.getOrNull()
+            if (on == null || on.isFailure) {
+                Log.w(TAG, "syncSwitchWithMarker: on failed, keep prefs")
+                return false
+            }
+            // 库缺失时 `on` 也会落标记，但注入端判据含 libaxmmap.so → 这里只记日志，不回置 prefs。
+            if (markerReady() != true) {
+                Log.w(TAG, "syncSwitchWithMarker: marker not ready after on, keep prefs")
+                return false
+            }
+            return true
+        }
+        if (ready) {
+            runCatching { ShimMountEngine.run("off") }
+            if (markerReady() == true) {
+                val q = { s: String -> LinkMountEngine.quoteForShell(s) }
+                runCatching { LinkMountEngine.shell("rm -f " + q("$DIR/enabled"), 8_000L) }
+            }
+        }
+        return false
+    }
+
 
     /** 当前选中的 .so 名称（null = 尚未选择）。 */
     fun selectedName(context: Context): String? =
@@ -443,7 +518,7 @@ object ShimMount {
             "test -f " + LinkMountEngine.quoteForShell("$pluginPath/customize.sh") + " && echo YES"
         ).getOrNull().orEmpty().contains("YES")
         if (hasScript) {
-            rerunInstallScript(plugin.dirId).onFailure { t ->
+            rerunInstallScript(context, plugin.dirId).onFailure { t ->
                 return Outcome(false, "映射已恢复，但安装脚本执行失败：" + (t.message ?: ""))
             }
             return Outcome(true, plugin.prop.name + " 已按 ShimMount 方式安装（已重跑安装脚本）")
@@ -459,7 +534,7 @@ object ShimMount {
      * PATH / AXM_ID / AXM_RULES / AXM_ENGINE 由 [envPrefix] 提供，写出的文件/设置
      * 会进注入层并记入 files/<id>.list，卸载时可还原。
      */
-    private suspend fun rerunInstallScript(dirId: String): Result<String> {
+    private suspend fun rerunInstallScript(context: Context, dirId: String): Result<String> {
         val q = { s: String -> LinkMountEngine.quoteForShell(s) }
         val pluginDir = LinkMountEngine.pluginPath(dirId)
         val fn = AxeronPluginService.AXERONBIN + "/functions.sh"
@@ -468,6 +543,9 @@ object ShimMount {
         }.getOrDefault("0")
         val cmd = buildString {
             append(envPrefix(dirId))
+            // 【1.6.0 · 全局安全设置】重跑安装脚本等同「安装期 customize」注入点：
+            // 安全层开时追加安全 bin 前缀（排 PATH 最前），关时追加空串。
+            append(Security.envPrefixOrEmpty(context))
             append("export AXERONDIR=").append(q(AxeronPluginService.AXERONDIR)).append("; ")
             append("export AXERONBIN=").append(q(AxeronPluginService.AXERONBIN)).append("; ")
             append("export AXERONVER=").append(q(ver)).append("; ")

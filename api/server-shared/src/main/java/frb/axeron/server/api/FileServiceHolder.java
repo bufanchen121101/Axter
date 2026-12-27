@@ -1,5 +1,6 @@
 package frb.axeron.server.api;
 
+import android.os.Parcel;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteException;
 import android.system.ErrnoException;
@@ -23,6 +24,28 @@ import frb.axeron.server.util.Logger;
 public class FileServiceHolder extends IFileService.Stub {
     private static final String TAG = "FileService";
     private static final Logger LOGGER = new Logger(TAG);
+
+    /**
+     * 【v1.6.5】每次事务前的授权校验（由 Service 传入，内部调 enforceCallingPermission）。
+     *
+     * 只拦「取到文件服务」不够：客户端拿到这个二级 Binder 后可以反复调用它的方法，
+     * 期间策略可能被改成禁止 `shell:getFileService`。因此在 onTransact 里逐次校验。
+     */
+    private final Runnable guard;
+
+    public FileServiceHolder() {
+        this(null);
+    }
+
+    public FileServiceHolder(Runnable guard) {
+        this.guard = guard;
+    }
+
+    @Override
+    public boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+        if (guard != null) guard.run();
+        return super.onTransact(code, data, reply, flags);
+    }
 
     private static File f(String path) {
         return new File(path);

@@ -48,7 +48,11 @@ if [ "$#" -eq 0 ]; then
   # Device Owner 能力都应能从 shell 脚本调用（而不只是挂起/隐藏两条路）。
   cat <<'EOF'
 Usage: axeron-dpm <command> [args...]
-
+【v1.6.0 · DO API 授权】两种 api id 写法均支持（外部调用都会先过禁止名单检查）：
+  cmd:<name> [args...]            显式命令 id（与只写 <command> 等价）
+  dpm:<method>(<p1,p2,...>) [args...]
+                                  直接反射调用 DevicePolicyManager 方法（含隐藏 API）
+                                  例：axeron-dpm dpm:setPackagesSuspended(android.content.ComponentName,java.lang.String[],java.lang.String[],int) com.admin/.Admin '[{"pkg"}]' true
 应用/账户类
   suspend <pkg> [pkg...]      挂起应用（Android 10+）
   unsuspend <pkg> [pkg...]    解除挂起

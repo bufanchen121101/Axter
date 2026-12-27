@@ -36,6 +36,14 @@ val LocalBackgroundImage = staticCompositionLocalOf { BackgroundImageParams() }
  */
 val LocalGlassEdgeEnabled = staticCompositionLocalOf { false }
 
+/**
+ * 未套用自定义背景色板之前的原始色板。
+ *
+ * 模块卡片有自己的 banner/图案，需要保持原貌；它可以通过这个 Local 拿到
+ * 自定义背景之前的 surfaceContainerLow / surfaceVariant，而不是被玻璃色板染色。
+ */
+val LocalBaseColorScheme = staticCompositionLocalOf<ColorScheme?> { null }
+
 object BackgroundImageSettings {
     private const val PREFS = "axmanager_background"
     private const val KEY_ENABLED = "enabled"
@@ -87,11 +95,16 @@ object BackgroundImageSettings {
 
     /** 清空背景图（含落盘文件）并关闭开关。 */
     fun clear(context: Context) {
-        val old = getPath(context)
         setPath(context, null)
         setEnabled(context, false)
-        if (old != null) runCatching { File(old).delete() }
+        // 清掉原图以及之前版本可能遗留的模糊缓存；背景目录只保存本功能自己的图片。
+        imageDir(context).listFiles()?.forEach { runCatching { it.delete() } }
     }
+
+    /** 背景层压暗/提亮，保留轻量色罩，不把底图压得太黑/太白。 */
+    fun scrim(dark: Boolean): Color =
+        if (dark) Color(0xFF000000).copy(alpha = 0.20f)
+        else Color(0xFFFFFFFF).copy(alpha = 0.10f)
 
     /** 背景图落盘目录：filesDir/background（应用私有，不会被相册/其他应用看到）。 */
     fun imageDir(context: Context): File =
@@ -131,10 +144,8 @@ object BackgroundImageSettings {
             enabled = enabled,
             path = if (enabled) getPath(context) else null,
             // 暗色主题：压黑一点，让浅色文字仍清楚；亮色主题：提亮一点，让深色文字仍清楚。
-            // 【卡片毛玻璃】与 Theme.kt 的 backgroundParams 保持同一组数值，
-            // 避免两条通路给出不同的通透度（本函数当前未被界面直接调用，仅作一致性维护）。
-            scrim = if (dark) Color(0xFF000000).copy(alpha = 0.20f)
-            else Color(0xFFFFFFFF).copy(alpha = 0.10f),
+            // 与 Theme.kt 的 backgroundParams 使用同一个 [scrim] 函数，避免两条通路不一致。
+            scrim = scrim(dark),
         )
     }
 }
@@ -144,9 +155,10 @@ object BackgroundImageSettings {
  *
  * 只改「容器类」颜色角色 → 让底图透出来：
  *  - background / surface / surfaceDim / surfaceBright → 完全透明（页面底色消失）
- *  - surfaceVariant 与 surfaceContainer 五档 → 极淡的半透明白（卡片仍有一点点体积感）
+ *  - surfaceVariant 与 surfaceContainer 五档 → 半透明玻璃填充
  * 文字色（onSurface / onSurfaceVariant 等）**一个都不动**，所以所有文字照常显示。
  *
+ * 卡片只加一层薄白纱，真正的模糊由卡片自己的 backdrop blur 完成。
  * 关闭自定义背景时不会调用本函数，色板与改动前完全一致。
  */
 fun glassBackgroundColorScheme(base: ColorScheme, dark: Boolean): ColorScheme = base.copy(
@@ -163,10 +175,7 @@ fun glassBackgroundColorScheme(base: ColorScheme, dark: Boolean): ColorScheme = 
 )
 
 /**
- * 卡片填充色：暗色主题用白（提亮）、亮色主题也用白但略高一点不透明度。
- *
- * 【卡片毛玻璃】亮色分支原来额外 +0.14，配合旧的 scrim(0.30) 后背景图基本看不清；
- * 现在只 +0.05，让卡片是一层「薄白纱」而不是「白板」。
+ * 卡片填充色：暗色主题用薄白、亮色主题再用一点白纱；不再用深色填充把背景压黑。
  */
 private fun glassFill(dark: Boolean, alpha: Float): Color =
     if (dark) Color.White.copy(alpha = alpha)

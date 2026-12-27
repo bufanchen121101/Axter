@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Web
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DividerDefaults
 import frb.axeron.manager.ui.component.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -74,6 +75,7 @@ import frb.axeron.manager.ui.component.createWebUIShortcut
 import frb.axeron.manager.ui.component.formatSize
 import frb.axeron.manager.ui.component.rememberConfirmDialog
 import frb.axeron.manager.ui.component.rememberLoadingDialog
+import frb.axeron.manager.ui.theme.LocalBaseColorScheme
 import frb.axeron.manager.ui.viewmodel.PluginViewModel
 import frb.axeron.manager.ui.viewmodel.SettingsViewModel
 import frb.axeron.server.PluginInfo
@@ -150,6 +152,8 @@ fun PluginItem(
     onExpandToggle: () -> Unit,
 ) {
     var showExtraSetDialog by remember { mutableStateOf(false) }
+    // 模块卡片有自己的 banner/图案：保留自定义背景之前的原始表面色，不参与玻璃化。
+    val baseColorScheme = LocalBaseColorScheme.current ?: MaterialTheme.colorScheme
 
     PluginConfig(
         showExtraSetDialog,
@@ -159,6 +163,11 @@ fun PluginItem(
     }
 
     ElevatedCard(
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = baseColorScheme.surfaceContainerLow,
+            contentColor = baseColorScheme.onSurface,
+        ),
+        withGlassEdge = false,
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)
@@ -175,7 +184,7 @@ fun PluginItem(
             val useBanner = prefs.getBoolean("use_banner", true)
 
             if (useBanner && plugin.prop.banner.isNotEmpty()) {
-                val colorScheme = MaterialTheme.colorScheme
+                val colorScheme = baseColorScheme
                 val context = LocalContext.current
                 val fadeColor = colorScheme.surfaceVariant
                 val alpha = 0.5f

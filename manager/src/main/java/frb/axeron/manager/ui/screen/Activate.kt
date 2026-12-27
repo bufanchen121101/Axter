@@ -4,7 +4,9 @@ package frb.axeron.manager.ui.screen
 
 
 import android.annotation.SuppressLint
+import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -58,6 +60,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import frb.axeron.manager.ui.component.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -767,9 +770,21 @@ fun RootPermissionCard(activateViewModel: ActivateViewModel) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(Modifier.weight(1f))
+                    // 【1.6.0】显示「Kind · WorkMode」（如 KernelSU · LKM）：
+                    // Kind/WorkMode 均由授权后经 su 采到的指纹判定（见 RootManager）。
+                    val modeLabel = when (status.mode) {
+                        frb.axeron.manager.util.RootManager.WorkMode.NONE -> ""
+                        frb.axeron.manager.util.RootManager.WorkMode.TEMPORARY ->
+                            stringResource(R.string.root_mode_temporary)
+                        else -> status.mode.tag
+                    }
                     Text(
                         text = buildString {
                             append(status.kind.displayName)
+                            if (modeLabel.isNotEmpty()) {
+                                append(" · ")
+                                append(modeLabel)
+                            }
                             if (status.version.isNotBlank()) {
                                 append(' ')
                                 append(status.version)
@@ -3194,7 +3209,6 @@ fun DhizukuSection(activateViewModel: ActivateViewModel) {
         }
     }
 }
-
 
 @Composable
 fun BatteryOptimizationSection() {

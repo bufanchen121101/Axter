@@ -395,24 +395,7 @@ object AxeronPluginService {
 
         Log.d(TAG, "execWithIO: $cmd")
 
-        // ---- AI 拦截挂钩（方案 A）----
-        val analyzer = commandAnalyzer
-        if (!skipAnalyzer && analyzer != null && !isInternalCommand(cmd)) {
-            val ctx = CommandAnalyzer.CommandContext(
-                source = CommandAnalyzer.CommandContext.Source.INTERNAL
-            )
-            val result = analyzer.analyze(cmd, ctx)
-            if (result != null && !result.allow) {
-                Log.w(TAG, "Blocked by AI analyzer: $cmd")
-                return@runCatching ResultExec(
-                    code = 127,
-                    out = "",
-                    err = "已拦截：${result.summary}"
-                )
-            }
-        }
-        // ---- 挂钩结束 ----
-
+        // 【R1】AI 拦截挂钩已移除（commandAnalyzer 恒为 null，不再在此处做分析拦截）
         val process = Axeron.newProcess(
             if (useSetsid) arrayOf(BUSYBOX, "setsid", "sh")
             else arrayOf(BUSYBOX, "sh"),

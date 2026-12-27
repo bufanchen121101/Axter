@@ -73,14 +73,8 @@ fun AxManagerTheme(
     val backgroundParams = BackgroundImageParams(
         enabled = backgroundEnabled,
         path = if (backgroundEnabled) backgroundPath else null,
-        // 底图之上压一层极淡的色罩，保证文字可读（亮色主题提亮、暗色主题压暗）。
-        // 【卡片毛玻璃】原来亮色 0.30 / 暗色 0.35 与卡片的白纱叠加后，背景图会被糊成白雾；
-        // 现在只保留最低限度的压底：亮色 0.10、暗色 0.20，背景细节仍然清楚。
-        scrim = if (darkTheme) {
-            Color(0xFF000000).copy(alpha = 0.20f)
-        } else {
-            Color(0xFFFFFFFF).copy(alpha = 0.10f)
-        },
+        // 重雾后的底图通常保留明显色块；暗色压暗、亮色提亮，保证页面文字和卡片内容清楚。
+        scrim = BackgroundImageSettings.scrim(darkTheme),
     )
 
     val finalColorScheme =
@@ -89,6 +83,8 @@ fun AxManagerTheme(
     CompositionLocalProvider(
         LocalBackgroundImage provides backgroundParams,
         LocalGlassEdgeEnabled provides backgroundEnabled,
+        // 模块卡片等“有自己图案/原色”的组件用它取回未玻璃化的原始色板。
+        LocalBaseColorScheme provides colorScheme,
     ) {
         MaterialTheme(
             colorScheme = finalColorScheme,

@@ -94,7 +94,7 @@ fun DiagnosticScreen(navigator: DestinationsNavigator) {
                 "流式：${AIConfigStore.chatStreamEnabled}  超时：${AIConfigStore.chatTimeoutSec}s" +
                     "  重试：${AIConfigStore.chatRetryCount}"
             )
-            appendLine("AI 总开关：${AIConfigStore.aiEngineEnabled}")
+            // 【v6.1 · Bug3】原「AI 总开关」诊断行已移除（该开关已废弃）。
             append("（本信息不含任何密钥）")
         }
     }

@@ -7,6 +7,9 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -31,7 +34,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 /**
  * 「开机自动启动（无线调试预热）」前台服务。
@@ -81,6 +86,12 @@ class BootStartService : Service() {
         private const val PROBE_ATTEMPTS = 16
         private const val PROBE_INTERVAL_MS = 500L
 
+/** 【v5.4】开机后等「已连接且已验证」Wi-Fi 的上限；超时就放弃写 adb_wifi_enabled（避免 1→0 抖动）。 */
+        private const val WIFI_WAIT_TIMEOUT_MS = 180_000L
+
+        /** 【v5.4】写 adb_wifi_enabled=1 后读回验证前的等待（AOSP 会在这个窗口内决定是否把值清回 0）。 */
+        private const val WIFI_VERIFY_DELAY_MS = 1_500L
+
         /**
          * SystemProperties 残留端口的快速探测参数。
          *
@@ -120,6 +131,10 @@ class BootStartService : Service() {
 
     private var adbMdns: AdbMdns? = null
 
+    /** 【v5.4】最近一次 ensureAdbEnabled 的失败原因码：no_wifi / wifi_not_trusted / 空。 */
+    @Volatile
+    private var adbFailReason: String = ""
+
     private val handler = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -154,6 +169,7 @@ class BootStartService : Service() {
         // 已经处于运行中（Axeron 已激活）则无需重复启动。
         if (Axeron.pingBinder()) {
             Log.i(TAG, "Axeron already running, skip boot start")
+            runCatching { AxeronSettings.setLastBootResult("ok") }
             stopSelf()
             return START_NOT_STICKY
         }
@@ -183,8 +199,12 @@ class BootStartService : Service() {
 
             // ① 以特权身份打开 ADB（DO 场景）或尽力用 WRITE_SECURE_SETTINGS（Root/ADB 场景）
             if (!ensureAdbEnabled()) {
-                lastError = "enable adb failed"
+                lastError = "enable adb failed" +
+                        (if (adbFailReason.isNotBlank()) " (${adbFailReason})" else "")
                 Log.w(TAG, "round $round: $lastError")
+                // 【v5.4】没 Wi-Fi：Android 13 的原生无线调试无法启用，再等 3 轮也只是空等
+                // → 直接结束，由 onFailure 写出「没有 Wi-Fi」提示。
+                if (adbFailReason == "no_wifi") break
             } else {
                 // ② 端口发现：SystemProperties → mDNS（绕开 WifiReadyGate / AdbWifiGate）
                 updateNotification(getString(R.string.boot_start_discovering_port))
@@ -223,8 +243,20 @@ class BootStartService : Service() {
      * 优先级：
      *   ① Device Owner —— 通过 DevicePolicyManager.setGlobalSetting（v1.6.0 已验证可用）；
      *   ② WRITE_SECURE_SETTINGS —— Root / ADB 激活场景下的常规写法。
+     *
+     * 【v5.4 · 根因修复】`adb_wifi_enabled` 必须等 Wi-Fi「已连接且已验证」之后再写：
+     * AOSP（Android 11–13）的 AdbDebuggingManager 监听 `ADB_WIFI_ENABLED`，写入 1 时
+     * 若当前没连 Wi-Fi / 该网络未被信任，会**立刻把设置清回 0**。开机广播早于 Wi-Fi
+     * 就绪是常态，所以旧实现（收到广播就无条件写 1）每次都被清零，无线调试从未真正
+     * 开起来。现在：
+     *   ① 先写 `adb_enabled=1` 与 `adb_allowed_connection_time`（不受 Wi-Fi 门控）；
+     *   ② 用 ConnectivityManager 等「VALIDATED 的 Wi-Fi」，超时（无 Wi-Fi）就不写 1；
+     *   ③ 写 `adb_wifi_enabled=1` 后等 1.5s 读回：仍为 1 才继续；变 0 → 判定「此网络
+     *      未允许无线调试」并提示用户去允许一次。
      */
-    private fun ensureAdbEnabled(): Boolean {
+    private suspend fun ensureAdbEnabled(): Boolean {
+        adbFailReason = ""
+
         // ① Device Owner 路径。
         // 【开机自启动修复】DPM 的 setGlobalSetting 只放行白名单内的键：`adb_enabled`
         // 在名单内，而**无线调试开关 `adb_wifi_enabled` 不在**。旧实现在 `adb_enabled`
@@ -246,24 +278,59 @@ class BootStartService : Service() {
         val granted = checkSelfPermission(android.Manifest.permission.WRITE_SECURE_SETTINGS) ==
                 android.content.pm.PackageManager.PERMISSION_GRANTED
         if (granted) {
-            val wrote = runCatching {
-                val cr = contentResolver
+            val cr = contentResolver
+            // ②.a 先写不受 Wi-Fi 门控的键：adb_enabled + 关闭自动断开
+            //（必须是 MAX_VALUE；0 = 沿用系统默认超时，见 DeviceOwnerAdbActivator.enableAdb）。
+            val baseWrote = runCatching {
                 Settings.Global.putInt(cr, Settings.Global.ADB_ENABLED, 1)
-                Settings.Global.putInt(cr, "adb_wifi_enabled", 1)
-                // 关闭自动断开（必须是 MAX_VALUE；0 = 沿用系统默认超时，见
-                // DeviceOwnerAdbActivator.enableAdb 的注释）。
                 Settings.Global.putLong(cr, "adb_allowed_connection_time", Int.MAX_VALUE.toLong())
                 true
             }.getOrElse {
-                Log.e(TAG, "putGlobal failed", it)
+                Log.e(TAG, "putGlobal base failed", it)
                 false
             }
-            // 以「无线调试是否真的开着」为准，而不是看调用有没有抛异常。
-            val wifiOn = runCatching {
-                Settings.Global.getInt(contentResolver, "adb_wifi_enabled", 0) == 1
-            }.getOrDefault(false)
-            Log.i(TAG, "enableAdb via WRITE_SECURE_SETTINGS: wrote=$wrote wifiOn=$wifiOn")
+
+            // ②.b 【v5.4】等「已连接且已验证」的 Wi-Fi，再写 adb_wifi_enabled=1
+            updateNotification(getString(R.string.boot_start_waiting_wifi))
+            if (!waitForValidatedWifi(WIFI_WAIT_TIMEOUT_MS)) {
+                Log.w(TAG, "no validated wifi in ${WIFI_WAIT_TIMEOUT_MS}ms; skip adb_wifi_enabled")
+                adbFailReason = "no_wifi"
+                return doOk || DeviceOwnerAdbActivator.getAdbTcpPort() > 0
+            }
+
+            val wrote = runCatching {
+                Settings.Global.putInt(cr, "adb_wifi_enabled", 1)
+                true
+            }.getOrElse {
+                Log.e(TAG, "putGlobal adb_wifi_enabled failed", it)
+                false
+            }
+            // ②.c 【v5.4】写后等 1.5s 读回：仍为 1 才算成功；被系统清回 0 = 此网络未被信任。
+            var wifiOn = false
+            if (wrote) {
+                delay(WIFI_VERIFY_DELAY_MS)
+                wifiOn = runCatching {
+                    Settings.Global.getInt(cr, "adb_wifi_enabled", 0) == 1
+                }.getOrDefault(false)
+            }
+            Log.i(
+                TAG,
+                "enableAdb via WRITE_SECURE_SETTINGS: baseWrote=$baseWrote wrote=$wrote wifiOn=$wifiOn"
+            )
             if (wifiOn) return true
+
+            // ②.d 写 1 又被清回 0 → AOSP 判定「此 Wi-Fi 未被允许无线调试」。
+            // 引导用户在 开发者选项 → 无线调试 里允许一次（信任列表是持久化的，
+            // 之后该 Wi-Fi 每次开机都能直接成功）。
+            Log.w(TAG, "adb_wifi_enabled reverted to 0: network not trusted for wireless debugging")
+            adbFailReason = "wifi_not_trusted"
+            updateNotification(getString(R.string.boot_start_wifi_not_trusted))
+            // 用户可能刚好在系统弹窗里点了「允许」：稍等再读一次，成功就直接继续。
+            delay(3_000L)
+            if (runCatching {
+                    Settings.Global.getInt(cr, "adb_wifi_enabled", 0) == 1
+                }.getOrDefault(false)
+            ) return true
         } else {
             Log.w(TAG, "WRITE_SECURE_SETTINGS not granted")
         }
@@ -271,6 +338,62 @@ class BootStartService : Service() {
         // ③ 兜底：DO 路径已写成功（adb_enabled=1），或端口本来就是活的。
         if (doOk) return true
         return DeviceOwnerAdbActivator.getAdbTcpPort() > 0
+    }
+
+    /**
+     * 【v5.4】等待「已连接且已验证（NET_CAPABILITY_VALIDATED）」的 Wi-Fi。
+     *
+     * - 先看当前默认网络：已经是 VALIDATED 的 Wi-Fi → 立刻返回 true（开机后多数很快满足）；
+     * - 否则注册 default network callback，等到满足条件的网络出现 / 能力变化；
+     * - 超时（没有 Wi-Fi / 一直没验证通过）返回 false —— 调用方据此**不写**
+     *   `adb_wifi_enabled`，避免出现 1→0 的抖动。
+     */
+    private suspend fun waitForValidatedWifi(timeoutMs: Long): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return false
+
+        // 快路径：当前默认网络已经满足条件
+        val active = runCatching { cm.activeNetwork }.getOrNull()
+        if (active != null) {
+            val caps = runCatching { cm.getNetworkCapabilities(active) }.getOrNull()
+            if (caps != null &&
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            ) {
+                Log.i(TAG, "validated wifi already active")
+                return true
+            }
+        }
+
+        return withTimeoutOrNull(timeoutMs) {
+            suspendCancellableCoroutine<Boolean> { cont ->
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onCapabilitiesChanged(
+                        network: Network,
+                        caps: NetworkCapabilities
+                    ) {
+                        if (cont.isActive &&
+                            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                        ) {
+                            Log.i(TAG, "validated wifi available")
+                            runCatching { cm.unregisterNetworkCallback(this) }
+                            cont.resume(true)
+                        }
+                    }
+
+                    override fun onAvailable(network: Network) {
+                        val caps = runCatching { cm.getNetworkCapabilities(network) }.getOrNull()
+                            ?: return
+                        onCapabilitiesChanged(network, caps)
+                    }
+                }
+                cont.invokeOnCancellation { runCatching { cm.unregisterNetworkCallback(cb) } }
+                runCatching { cm.registerDefaultNetworkCallback(cb) }.onFailure {
+                    Log.w(TAG, "registerDefaultNetworkCallback failed: ${it.message}")
+                    if (cont.isActive) cont.resume(false)
+                }
+            }
+        } ?: false
     }
 
     /**
@@ -479,6 +602,8 @@ class BootStartService : Service() {
     }
 
     private fun onSuccess() {
+        // 【v5.4】写回最近一次开机自启动结果（设置页诊断展示用）。
+        runCatching { AxeronSettings.setLastBootResult("ok") }
         // 记录启动方式，保证下次重启仍走「无线调试预热」分支。
         // 注意：必须是 DEVICE_OWNER —— [AdbStarter.startAdbClient] 握手成功后会把它
         // 覆写成 ADB，这里显式改回来，否则下次开机不会进 DEVICE_OWNER 分支。
@@ -511,6 +636,10 @@ class BootStartService : Service() {
     }
 
     private fun onFailure() {
+        // 【v5.4】写回失败原因（no_wifi / wifi_not_trusted / failed），设置页据此显示诊断。
+        runCatching {
+            AxeronSettings.setLastBootResult(adbFailReason.ifBlank { "failed" })
+        }
         updateNotification(getString(R.string.boot_start_failed))
         handler.postDelayed({ stopSelf() }, 5_000L)
     }

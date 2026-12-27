@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Set;
 
 import frb.axeron.ktx.HandlerKt;
+import frb.axeron.server.shellapi.ShellClientPolicy;
 import frb.axeron.shared.AxeronApiConstant;
 import frb.axeron.shared.PathHelper;
 import kotlin.collections.ArraysKt;
@@ -65,6 +66,13 @@ public class AxeronConfigManager extends ConfigManager {
         for (AxeronConfig.PackageEntry entry : new ArrayList<>(config.packages)) {
             if (entry.packages == null) {
                 entry.packages = new ArrayList<>();
+            }
+            // 【v1.6.4】Gson 反序列化不会执行构造器初始化：旧配置里缺失的字段在这里补默认值。
+            if (entry.shellDeniedApis == null) {
+                entry.shellDeniedApis = new ArrayList<>();
+            }
+            if (entry.shellDeniedCommands == null) {
+                entry.shellDeniedCommands = new ArrayList<>();
             }
 
             List<String> packages = PackageManagerApis.getPackagesForUidNoThrow(entry.uid);
@@ -261,6 +269,82 @@ public class AxeronConfigManager extends ConfigManager {
     public void remove(int uid) {
         synchronized (this) {
             removeLocked(uid);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 【v1.6.4 · Shell API 授权管理】策略存取（server 侧镜像）
+    // ------------------------------------------------------------------
+
+    private ShellClientPolicy policyOf(AxeronConfig.PackageEntry entry) {
+        Set<String> pkgs = new LinkedHashSet<>();
+        if (entry.packages != null) {
+            pkgs.addAll(entry.packages);
+        }
+        Set<String> denied = new LinkedHashSet<>();
+        if (entry.shellDeniedApis != null) {
+            denied.addAll(entry.shellDeniedApis);
+        }
+        Set<String> cmds = new LinkedHashSet<>();
+        if (entry.shellDeniedCommands != null) {
+            cmds.addAll(entry.shellDeniedCommands);
+        }
+        return new ShellClientPolicy(
+                entry.uid,
+                pkgs,
+                entry.isAllowed(),
+                denied,
+                entry.shellExecUidOrDefault(),
+                cmds,
+                entry.shellAllowRawShellOrDefault(),
+                entry.shellAllowBinderTransactOrDefault()
+        );
+    }
+
+    @Nullable
+    @Override
+    public ShellClientPolicy findShellPolicy(int uid) {
+        synchronized (this) {
+            AxeronConfig.PackageEntry entry = findLocked(uid);
+            if (entry == null) {
+                return null;
+            }
+            return policyOf(entry);
+        }
+    }
+
+    @Override
+    public void updateShellPolicy(ShellClientPolicy policy) {
+        if (policy == null) {
+            return;
+        }
+        synchronized (this) {
+            AxeronConfig.PackageEntry entry = findLocked(policy.getUid());
+            if (entry == null) {
+                entry = new AxeronConfig.PackageEntry(policy.getUid(), ConfigManager.FLAG_DENIED);
+                entry.packages.addAll(PackageManagerApis.getPackagesForUidNoThrow(policy.getUid()));
+                config.packages.add(entry);
+            }
+            entry.shellDeniedApis = new ArrayList<>(policy.getDeniedApis());
+            entry.shellDeniedCommands = new ArrayList<>(policy.getDeniedCommands());
+            entry.shellExecUid = policy.getExecUid();
+            entry.shellAllowRawShell = policy.getAllowRawShell();
+            entry.shellAllowBinderTransact = policy.getAllowBinderTransact();
+            // granted 与「特权用户」授权共用 flags(FLAG_ALLOWED)，避免两处状态不一致。
+            entry.flags = (entry.flags & ~ConfigManager.MASK_PERMISSION)
+                    | (ConfigManager.MASK_PERMISSION & (policy.getGranted() ? ConfigManager.FLAG_ALLOWED : ConfigManager.FLAG_DENIED));
+            scheduleWriteLocked();
+        }
+    }
+
+    @Override
+    public List<ShellClientPolicy> allShellPolicies() {
+        synchronized (this) {
+            List<ShellClientPolicy> out = new ArrayList<>();
+            for (AxeronConfig.PackageEntry entry : config.packages) {
+                out.add(policyOf(entry));
+            }
+            return out;
         }
     }
 }

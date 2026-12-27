@@ -91,10 +91,10 @@ import frb.axeron.manager.R
 import frb.axeron.manager.features.keepalive.KeepAliveService
 import frb.axeron.manager.ui.navigation.BottomBarDestination
 import frb.axeron.manager.ui.screen.FlashIt
-import frb.axeron.manager.ui.theme.AxManagerTheme
-import frb.axeron.manager.owner.LockscreenOrganization
 import frb.axeron.manager.ui.glass.layerBackdrop
 import frb.axeron.manager.ui.glass.rememberLayerBackdrop
+import frb.axeron.manager.ui.theme.AxManagerTheme
+import frb.axeron.manager.owner.LockscreenOrganization
 import frb.axeron.manager.ui.theme.LocalBackgroundImage
 import frb.axeron.manager.ui.theme.LocalGlassBackdrop
 import frb.axeron.manager.ui.util.LocalSnackbarHost
@@ -321,8 +321,8 @@ class AxActivity : ComponentActivity() {
             if (!showBottomBar) bottomBarOverlayHeight = 0.dp
         }
 
-        // 【卡片毛玻璃】只有「自定义背景」开启且确实有背景图时，才把背景层录成可采样图层；
-        // 关闭时 cardBackdrop 为 null，卡片完全走原来的实色渲染（外观逐像素不变）。
+        // 背景层显示清晰原图；同时录制一层可采样背景，供卡片做实时毛玻璃 blur。
+        // 用户已确认可以接受这部分模糊带来的开销。
         val backgroundParams = LocalBackgroundImage.current
         val backdropLayer = rememberLayerBackdrop()
         val cardBackdrop = if (backgroundParams.enabled && !backgroundParams.path.isNullOrEmpty()) {
@@ -335,11 +335,13 @@ class AxActivity : ComponentActivity() {
             // 内容层（自定义背景 + 各页面）
             Box(modifier = Modifier.fillMaxSize()) {
                 // 自定义背景：画在内容层最底部（默认关闭时本调用直接返回，不做任何事）。
-                // 开启时额外挂 layerBackdrop：把「背景图 + 色罩」录进 graphicsLayer，
-                // 供上面的卡片做毛玻璃采样（不改变本层的显示内容）。
                 AppBackgroundLayer(
                     params = backgroundParams,
-                    modifier = if (cardBackdrop != null) Modifier.layerBackdrop(backdropLayer) else Modifier,
+                    modifier = if (cardBackdrop != null) {
+                        Modifier.layerBackdrop(backdropLayer)
+                    } else {
+                        Modifier
+                    },
                 )
 
                 Scaffold(
@@ -348,7 +350,7 @@ class AxActivity : ComponentActivity() {
                     CompositionLocalProvider(
                         LocalSnackbarHost provides snackBarHostState,
                         LocalLiquidGlass provides glassParams,
-                        // 卡片毛玻璃的采样源：为 null（未开启自定义背景）时卡片不加任何额外绘制
+                        // 卡片毛玻璃的采样源（只在自定义背景开启且有图片时提供）
                         LocalGlassBackdrop provides cardBackdrop,
                         // 悬浮底栏在系统栏之上占的高度：页内悬浮入口（FAB）靠它抬到底栏上方
                         LocalBottomBarInset provides bottomBarInset,

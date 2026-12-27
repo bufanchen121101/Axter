@@ -53,7 +53,8 @@ class DpmCommandService : Service() {
             ?: listOf(intent.getStringExtra("cmd") ?: "hide")
 
         val (code, output) = try {
-            DeviceOwnerPrivilege.execute(appContext, args)
+            // 【v1.6.0 · DO API 授权】旧入口同样先过守卫（非 DO / 命中禁止名单 → 403）
+            DoApiInvoker.invokeLegacy(appContext, args)
         } catch (t: Throwable) {
             LOGGER.w("execute failed", t)
             4 to "Error: ${t.message ?: t.javaClass.simpleName}"

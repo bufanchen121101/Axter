@@ -38,6 +38,9 @@ public class AxeronSettings {
     public static final String BOOT_START_SERVICE = "boot_start_service";
     /** v1.6.2：设备所有者自启动使用的固定 ADB 端口（开启开关时生成并持久化）。 */
     public static final String BOOT_START_PORT = "boot_start_port";
+    /** 【v5.4】上次收到开机广播的时间（毫秒）与开局结果，设置页据此判断「广播没收到」还是「Wi-Fi 门控」。 */
+    public static final String LAST_BOOT_AT = "last_boot_at";
+    public static final String LAST_BOOT_RESULT = "last_boot_result";
 
     /**
      * 【Root 开机自启动】开机后以 root 身份拉起 Axeron server，并把已装模块一并拉起。
@@ -83,6 +86,12 @@ public class AxeronSettings {
      * 【主页身份选择】用户选择的特权身份，见 {@link Identity}。
      */
     public static final String PRIVILEGE_IDENTITY = "privilege_identity";
+
+    /**
+     * 【v6.1】上次的工作模式（Identity.prefValue），用于「切换工作模式后自动把模块停放成
+     * 待卸载·可恢复」：启动时与当前身份比较，不同 → 停放当前身份下的模块并写入新值。
+     */
+    public static final String AXERON_LAST_WORK_MODE = "axeron_last_work_mode";
 
     private static SharedPreferences sPreferences;
 
@@ -251,6 +260,32 @@ public class AxeronSettings {
     public static void clearBootStartPort() {
         getPreferences().edit().remove(BOOT_START_PORT).apply();
     }
+    // LAST BOOT STATUS (v5.4: 平台侧开机自启动诊断)
+    /**
+     * 上次收到 BOOT_COMPLETED 的时间（毫秒）；0 = 从未收到过。
+     * 用于设置页显示「上次开机自启动：时间 · 结果」，一眼区分
+     * 「广播没送到（自启动被拦）」与「Wi-Fi 门控 / 连接失败」。
+     */
+    public static long getLastBootAt() {
+        return getPreferences().getLong(LAST_BOOT_AT, 0L);
+    }
+    /**
+     * 上次开机自启动结果码：starting / ok / no_wifi / wifi_not_trusted / failed
+     * （空串 = 无记录）。
+     */
+    public static String getLastBootResult() {
+        String v = getPreferences().getString(LAST_BOOT_RESULT, "");
+        return v == null ? "" : v;
+    }
+    public static void setLastBootInfo(long at, String result) {
+        getPreferences().edit()
+                .putLong(LAST_BOOT_AT, at)
+                .putString(LAST_BOOT_RESULT, result == null ? "" : result)
+                .apply();
+    }
+    public static void setLastBootResult(String result) {
+        getPreferences().edit().putString(LAST_BOOT_RESULT, result == null ? "" : result).apply();
+    }
 
     // MODULE KEEP ALIVE (module process keep-alive)
     public static boolean getEnableModuleKeepAlive() {
@@ -357,6 +392,19 @@ public class AxeronSettings {
      */
     public static boolean setPrivilegeIdentitySync(@Identity int identity) {
         return getPreferences().edit().putInt(PRIVILEGE_IDENTITY, identity).commit();
+    }
+
+    // LAST WORK MODE (module park on work-mode switch, v6.1)
+
+    /**
+     * 上次的工作模式（{@link Identity} 的 prefValue）；未写入过返回 -1。
+     */
+    public static int getLastWorkMode() {
+        return getPreferences().getInt(AXERON_LAST_WORK_MODE, -1);
+    }
+
+    public static void setLastWorkMode(int mode) {
+        getPreferences().edit().putInt(AXERON_LAST_WORK_MODE, mode).apply();
     }
 
     /**

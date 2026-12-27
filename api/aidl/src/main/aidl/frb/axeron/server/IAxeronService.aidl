@@ -38,5 +38,10 @@ interface IAxeronService {
     int getFlagsForUid(int uid, int mask) = 105;
     void updateFlagsForUid(int uid, int mask, int value) = 106;
     int checkPermission(String permission) = 107;
+    // 【v1.6.4 · Shell API 授权管理】策略同步（仅 manager 可调，服务端用 enforceManagerPermission 保护）
+    //  传入/返回的都是 ShellClientPolicy 的 JSON 字符串，避免再给 AIDL 增加 Parcelable。
+    void setShellClientPolicy(String json) = 108;
+    String getShellClientPolicy(int uid) = 109;
+    String getShellClientPolicies() = 110;
     void exit() = 16777114;
 }

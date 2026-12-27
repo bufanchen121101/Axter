@@ -11,6 +11,7 @@ import frb.axeron.server.util.Logger
 import frb.axeron.shared.ShizukuApiConstant.USER_SERVICE_ARG_PGID
 import frb.axeron.shared.ShizukuApiConstant.USER_SERVICE_ARG_TOKEN
 import frb.axeron.manager.owner.DeviceOwnerPrivilege
+import frb.axeron.manager.owner.DoApiInvoker
 import moe.shizuku.api.BinderContainer
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -123,11 +124,17 @@ class AxManagerProvider : AxeronProvider() {
 
         // 命令参数：脚本通过 --extra args:s:<a,b,c> 传入，逗号分隔。
         val argsStr = extras?.getString(EXTRA_ARGS)
-        val args: List<String> = if (argsStr.isNullOrEmpty()) {
-            emptyList()
-        } else {
-            argsStr.split(',')
-        }
+        // 【v1.6.0 · DO API 授权】解析 apiId 与参数。
+        // 兼容两种写法：
+        //   旧写法  args=suspend,com.x          → apiId="cmd:suspend"，参数=[com.x]
+        //   新写法  args=cmd:suspend,com.x      → 同上
+        //   新写法  args=dpm:setPackagesSuspended(android.content.ComponentName,...),com.x
+        //          ↑ dpm 签名自身含逗号，必须先按 '(' … ')' 完整截出 apiId 再切参数
+        val apiId: String
+        val args: List<String>
+        val parsed = parseExecArgs(argsStr)
+        apiId = parsed.first
+        args = parsed.second
 
         // 【主页 DO 闸门】模块通道开关（默认关闭）。
         // 只拦这一条：模块脚本经 `content call --method execDpm` 借 Axter 的 DO 身份。
@@ -149,8 +156,34 @@ class AxManagerProvider : AxeronProvider() {
             }
         }
 
+        // 【v1.6.0 · DO API 授权】外部入口统一走 DoApiInvoker.invokeChecked：
+        // 先守卫（非 DO → 403 / 命中禁止名单 → 403）再执行，不再直接调 DeviceOwnerPrivilege。
         val (code, output) = try {
-            DeviceOwnerPrivilege.execute(appCtx, args)
+            if (apiId.isEmpty()) {
+                // 无参数：保持旧行为（execute 返回用法说明，code=1）
+                DeviceOwnerPrivilege.execute(appCtx, args)
+            } else {
+                // 【v1.6.3 · 统一判定模型】识别调用方身份：
+                //  - shell(2000) / root(0) 走 `content call`（axeron-dpm、模块脚本）时拿不到包名，
+                //    只能按全局名单判（方案 B）；
+                //  - 其它 uid 解析出**全部**包名集合后按软件名单判。
+                val callerUid = runCatching { android.os.Binder.getCallingUid() }.getOrDefault(-1)
+                val caller = if (callerUid == 2000 || callerUid == 0) {
+                    DoApiInvoker.DoCaller.Shell(null)
+                } else if (callerUid > 0) {
+                    DoApiInvoker.DoCaller.App(
+                        callerUid,
+                        DoApiInvoker.packagesOfUid(appCtx, callerUid)
+                    )
+                } else {
+                    DoApiInvoker.DoCaller.Unknown
+                }
+                val result = DoApiInvoker.invokeChecked(appCtx, apiId, args, caller)
+                if (result.first == DoApiInvoker.CODE_FORBIDDEN) {
+                    LOGGER.w("execDpm denied uid=$callerUid caller=$caller api=$apiId reason=${result.second}")
+                }
+                result
+            }
         } catch (t: Throwable) {
             LOGGER.w("execDpm execute failed", t)
             4 to "Error: ${t.message ?: t.javaClass.simpleName}"
@@ -168,5 +201,32 @@ class AxManagerProvider : AxeronProvider() {
             putInt(EXTRA_CODE, code)
             putString(EXTRA_OUTPUT, encoded)
         }
+    }
+
+    /**
+     * 【v1.6.0 · DO API 授权】把脚本传入的 `args:s:<a,b,c>` 解析成 `(apiId, 参数表)`。
+     *
+     * 规则：
+     * - 空串 → `("", emptyList())`
+     * - 以 `dpm:` 开头 → 先按第一个 `)` 完整截出签名（签名内部本身含逗号），剩余部分按逗号切参数
+     * - 其余（含 `cmd:` 前缀与只写命令名的旧写法）→ 第一段是命令名，去掉可选的 `cmd:` 前缀
+     */
+    private fun parseExecArgs(argsStr: String?): Pair<String, List<String>> {
+        if (argsStr.isNullOrEmpty()) return "" to emptyList()
+        if (argsStr.startsWith("dpm:")) {
+            val end = argsStr.indexOf(')')
+            if (end > 0) {
+                val id = argsStr.substring(0, end + 1)
+                val rest = if (end + 1 < argsStr.length && argsStr[end + 1] == ',') {
+                    argsStr.substring(end + 2)
+                } else {
+                    ""
+                }
+                return id to if (rest.isEmpty()) emptyList() else rest.split(',')
+            }
+        }
+        val parts = argsStr.split(',')
+        val first = parts[0].removePrefix("cmd:")
+        return "cmd:$first" to parts.drop(1)
     }
 }

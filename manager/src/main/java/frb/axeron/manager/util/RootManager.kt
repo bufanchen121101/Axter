@@ -16,19 +16,21 @@ import java.util.concurrent.TimeUnit
  * 在 UI 上无法区分，激活页的「通过 Root 激活」按钮只能一律报失败。
  *
  * 本类把两者拆开：
- *  - [probe]   **无副作用**检测：只查管理器包名 / su 二进制 / 数据目录，不会弹窗；
- *  - [request] **有副作用**申请：真正执行 `su -c id`，由管理器弹窗，用户同意才返回 GRANTED。
+ *  - [probe]   **无副作用**检测：只查 su 二进制 / root 痕迹，不会弹窗；
+ *  - [request] **有副作用**申请：真正执行 `su`，由管理器弹窗，用户同意才返回 GRANTED。
  *
- * ## 三方案的识别依据（对照各自源码）
+ * ## 【1.6.0 修复】不再用包名 / 数据目录判定 Kind
  *
- * | 方案 | 管理器包名 | 数据目录 | `su -v` 版本串 |
- * |---|---|---|---|
- * | Magisk | `com.topjohnwu.magisk` | `/data/adb/magisk` | 形如 `27.0:MAGISK:R` |
- * | KernelSU | `me.weishu.kernelsu` | `/data/adb/ksu` | 形如 `KernelSU:0.9.5` |
- * | APatch | `me.bmax.apatch` | `/data/adb/ap` | 形如 `APATCH:0.10.7` |
- *
- * Magisk 有「隐藏应用」功能（随机包名），KernelSU/APatch 也可改包名，
- * 因此包名只作为**辅助**判据，主判据是 `su -v` 输出里的关键字。
+ * 管理器可以改包名（Magisk 隐藏应用、KernelSU/APatch 改包名），并且普通 App uid
+ * 读 `/data/adb` 会失败，因此「未授权时的 Kind / WorkMode」不可信，一律留空：
+ *  - [probe] 只回答「有没有 su 二进制 / 有没有 root 痕迹」，Kind = [Kind.NONE]、
+ *    mode = [WorkMode.NONE]；
+ *  - 授权成功（`su` 返回 uid=0）后，在**同一条 su 命令**里一次性采集完整指纹
+ *    （`su -v` / `su -V`、su 路径、`/proc/modules`、`/sys/module/kernelsu`、
+ *    `/data/adb/ksu/lib` 下的 ko 文件、`/data/adb/{ksu,ap,magisk}` 以及
+ *    `$APATCH/$KERNELPATCH/$KSU/$KSU_VER/$KSU_LATE_LOAD`），见 [fingerprint]。
+ *  - 指纹结果缓存到内存（[cachedStatus]）与 SharedPreferences（[rememberedStatus]），
+ *    进程重启后仍能显示「KernelSU · LKM」这类结论。
  *
  * ## 约束
  *
@@ -50,18 +52,21 @@ object RootManager {
      * 主页把用户上次选的 root / root-shell 身份回落成 ADB →
      * 软件管理日志出现 `privilege(root=false,...)`，挂起/卸载退回设备所有者通道。
      *
-     * 这里用**独立的小 prefs** 保存「上次 su 已成功授权」，不改
+     * 这里用**独立的小 prefs** 保存「上次 su 已成功授权」+ 指纹结论，不改
      * [frb.axeron.api.core.AxeronSettings] 的既有键 —— 尤其是 `lastLaunchMode`，
      * 它还承担开机自启的分支选择，不能被 root 授权污染。
      */
     private const val PREF_NAME = "axter_root_state"
     private const val KEY_GRANTED = "granted"
+    private const val KEY_KIND = "kind"
+    private const val KEY_VERSION = "version"
+    private const val KEY_MODE = "mode"
 
     /**
      * 【Root 接入 · 通道判定支持】本次进程内是否**已确认**拿到 root。
      *
      * 为什么需要缓存：判断「该不该走 root 通道」的调用点很多（软件管理挂起、shell 构建等），
-     * 每次都执行 `su -c id` 会不断唤醒管理器、拖慢界面；而 `probe()` 只查文件与包名，
+     * 每次都执行 `su -c id` 会不断唤醒管理器、拖慢界面；而 `probe()` 只查文件，
      * 拿不到「已授权」这个结论。所以由真正执行过 `su` 的地方（[request] / 激活流程）
      * 把结论记在这里，其余地方只读缓存 —— **零副作用**。
      */
@@ -81,19 +86,16 @@ object RootManager {
      * 已经授权过 root」的冷启动场景，避免主页把 root 选择静默改回 ADB。
      */
     fun isGrantedRemembered(): Boolean = runCatching {
-        AxAppContextHolder.context
-            ?.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            ?.getBoolean(KEY_GRANTED, false) == true
+        prefs()?.getBoolean(KEY_GRANTED, false) == true
     }.getOrDefault(false)
+
+    private fun prefs() = AxAppContextHolder.context
+        ?.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
 
     /** 写入跨进程记录（只在真正执行过 `su` 并得到结论时调用）。 */
     private fun rememberGranted(granted: Boolean) {
         runCatching {
-            AxAppContextHolder.context
-                ?.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                ?.edit()
-                ?.putBoolean(KEY_GRANTED, granted)
-                ?.apply()
+            prefs()?.edit()?.putBoolean(KEY_GRANTED, granted)?.apply()
         }
     }
 
@@ -147,13 +149,13 @@ object RootManager {
         /** 尚未检测过。 */
         UNKNOWN,
 
-        /** 设备上找不到任何 root 痕迹（没有 su 二进制、也没有管理器）。 */
+        /** 设备上找不到任何 root 痕迹（没有 su 二进制、也没有 root 痕迹）。 */
         NO_ROOT,
 
         /** 设备有 root，但本应用还没有被授权（或用户拒绝过）。 */
         NOT_GRANTED,
 
-        /** 已拿到 root（`su -c id` 返回 uid=0）。 */
+        /** 已拿到 root（`su` 返回 uid=0）。 */
         GRANTED,
     }
 
@@ -161,9 +163,10 @@ object RootManager {
      * 一次检测的完整结果。
      *
      * @param state   权限状态
-     * @param kind    root 实现方案
+     * @param kind    root 实现方案（仅授权后才有值）
      * @param version 管理器版本（拿不到就是空串）
      * @param detail  失败原因 / 原始输出片段，仅用于日志与排错
+     * @param mode    工作模式（仅授权后才有值）
      */
     data class Status(
         val state: State = State.UNKNOWN,
@@ -188,187 +191,307 @@ object RootManager {
     fun cachedStatus(): Status = lastStatus
 
     /**
-     * **无副作用**检测：不执行 `su`，因此不会触发管理器弹窗。
+     * 从 SharedPreferences 读回上次的**已授权指纹**（零副作用）。
      *
-     * 判定顺序：
-     *  1. 已安装的管理器包名（PackageManager，无需权限）；
-     *  2. `su` 二进制的常见落点（`/system/bin`、`/system/xbin`、`/sbin`、`/debug_ramdisk`、
-     *     `/data/adb/ksu/bin`、`/data/adb/ap/bin`）—— KernelSU / APatch 的 su 不在系统分区；
-     *  3. 管理器数据目录（部分设备当前 uid 读不到，读不到不算失败）。
-     *
-     * 只要任一命中就认为「设备有 root 能力」，状态给 [State.NOT_GRANTED]；
-     * 一个都没命中才给 [State.NO_ROOT]。
+     * 审批通过以后才会写这里；没授权过返回默认 [Status]。
      */
-    fun probe(context: Context?): Status {
-        val installedKind = detectKindByPackage(context)
-        val suPath = findSuBinary()
-        val dataKind = detectKindByDataDir()
-
-        val kind = installedKind
-            .takeIf { it != Kind.NONE }
-            ?: dataKind.takeIf { it != Kind.NONE }
-            ?: if (suPath != null) Kind.OTHER else Kind.NONE
-
-        return if (suPath == null && kind == Kind.NONE) {
-            Status(State.NO_ROOT, Kind.NONE, "", "未找到 su 可执行文件，也未安装任何 root 管理器")
-                .also { lastStatus = it }
-        } else {
+    fun rememberedStatus(): Status {
+        val sp = prefs() ?: return Status()
+        return runCatching {
+            if (!sp.getBoolean(KEY_GRANTED, false)) return@runCatching Status()
+            val kind = runCatching {
+                Kind.valueOf(sp.getString(KEY_KIND, Kind.NONE.name) ?: Kind.NONE.name)
+            }.getOrDefault(Kind.NONE)
+            val mode = runCatching {
+                WorkMode.valueOf(sp.getString(KEY_MODE, WorkMode.NONE.name) ?: WorkMode.NONE.name)
+            }.getOrDefault(WorkMode.NONE)
             Status(
-                state = State.NOT_GRANTED,
+                state = State.GRANTED,
                 kind = kind,
-                version = "",
-                detail = buildString {
-                    if (suPath != null) append("su=").append(suPath).append(' ')
-                    if (installedKind != Kind.NONE) append("pkg=").append(installedKind.packageName)
-                }.trim(),
-                mode = detectWorkMode(kind, "", suPath),
-            ).also { lastStatus = it }
-        }
+                version = sp.getString(KEY_VERSION, "").orEmpty(),
+                detail = "remembered",
+                mode = mode,
+            )
+        }.getOrDefault(Status())
     }
 
     /**
-     * **有副作用**申请：执行 `su -c id`，由 root 管理器决定是否弹窗。
+     * 用缓存指纹补齐 GRANTED 状态的 kind / version / mode。
      *
-     * - 成功（输出含 `uid=0`）→ [State.GRANTED]，并顺带取版本与方案；
-     * - 进程能起来但退出码非 0 / 输出不含 uid=0 → [State.NOT_GRANTED]（用户拒绝或被策略拦截）；
-     * - 进程根本起不来（IOException）→ [State.NO_ROOT]。
+     * 冷启动时 [probe] 只给「有 root 痕迹」，指纹要从 SharedPreferences 找回，
+     * 否则身份条会退化成没有模式的「root」。
+     */
+    fun mergeFingerprint(base: Status): Status {
+        if (base.state != State.GRANTED) return base
+        if (base.kind != Kind.NONE && base.mode != WorkMode.NONE) return base
+        val r = rememberedStatus()
+        if (r.state != State.GRANTED) return base
+        return base.copy(
+            kind = if (base.kind != Kind.NONE) base.kind else r.kind,
+            version = if (base.version.isNotBlank()) base.version else r.version,
+            mode = if (base.mode != WorkMode.NONE) base.mode else r.mode,
+        )
+    }
+
+    /**
+     * **无副作用**检测：不执行 `su`，因此不会触发管理器弹窗。
      *
-     * 注意：多数管理器对「已授权」的应用会直接放行、不再弹窗，
-     * 因此本方法可以安全地作为「刷新状态」使用。
+     * 【1.6.0】本方法**只回答「有没有 su 二进制 / 有没有 root 痕迹」**：
+     *  - 找到 su 二进制、或存在管理器包名、或存在管理器数据目录 → [State.NOT_GRANTED]；
+     *  - 三者都没有 → [State.NO_ROOT]。
+     *
+     * **Kind / version / mode 一律留空**（[Kind.NONE] / [WorkMode.NONE]）：
+     * 包名可被隐藏、普通 uid 读不到 `/data/adb`，未授权前给出的结论不可信，
+     * 真正的结论由 [request] / [fingerprint] 在 root 身份下采集。
+     */
+    fun probe(context: Context?): Status {
+        val suPath = findSuBinary()
+        val pkgTrace = detectManagerPackage(context) != Kind.NONE
+        val dirTrace = detectKindByDataDir() != Kind.NONE
+
+        val status = if (suPath == null && !pkgTrace && !dirTrace) {
+            Status(
+                state = State.NO_ROOT,
+                kind = Kind.NONE,
+                version = "",
+                detail = "未找到 su 可执行文件，也未检测到任何 root 痕迹",
+            )
+        } else {
+            Status(
+                state = State.NOT_GRANTED,
+                kind = Kind.NONE,
+                version = "",
+                detail = buildString {
+                    if (suPath != null) append("su=").append(suPath)
+                    if (pkgTrace) append(" pkg-trace=1")
+                    if (dirTrace) append(" dir-trace=1")
+                }.trim(),
+                mode = WorkMode.NONE,
+            )
+        }
+        lastStatus = status
+        return status
+    }
+
+    /**
+     * **有副作用**申请：执行一次 `su` 批处理，由 root 管理器决定是否弹窗。
+     *
+     * 同一条 `su -c` 里先跑 `id`，再一次性采集完整指纹（§二.1）：
+     *  - `id` 输出含 `uid=0` → [State.GRANTED] 并带上 Kind / Version / WorkMode；
+     *  - 进程能起来但输出不含 `uid=0` → [State.NOT_GRANTED]（用户拒绝或被策略拦截）；
+     *  - 进程根本起不来（IOException）→ [State.NO_ROOT]。
+     *
+     * 失败路径不落假结果：[markGranted] 只在真正 `uid=0` 时才写。
      */
     fun request(): Status {
-        val exec = execSu("id")
+        val exec = execSu(FINGERPRINT_SCRIPT)
             ?: return Status(State.NO_ROOT, Kind.NONE, "", "无法启动 su 进程（设备可能没有 root）")
                 .also {
                     markGranted(false)
                     lastStatus = it
                 }
 
-        val ok = exec.exitCode == 0 && exec.output.contains("uid=0")
+        val fields = parseFingerprint(exec.output)
+        val idOut = fields["ID"].orEmpty()
+        val ok = exec.exitCode == 0 && idOut.contains("uid=0")
         if (!ok) {
-            // su 可执行但没授权：可能是用户点了拒绝，也可能是超时。
             markGranted(false)
-            val kind = detectKindByPackage(AxAppContextHolder.context)
-                .takeIf { it != Kind.NONE } ?: detectKindByDataDir()
-            return Status(
+            val status = Status(
                 state = State.NOT_GRANTED,
-                kind = if (kind == Kind.NONE) Kind.OTHER else kind,
+                kind = Kind.NONE,
                 version = "",
-                detail = "exit=${exec.exitCode} out=${exec.output.take(200)}",
-                mode = detectWorkMode(
-                    if (kind == Kind.NONE) Kind.OTHER else kind, "", findSuBinary()
-                ),
-            ).also { lastStatus = it }
+                detail = "exit=${exec.exitCode} id=${idOut.take(120)}",
+                mode = WorkMode.NONE,
+            )
+            lastStatus = status
+            return status
         }
 
-        // 已授权：再取一次版本串，用于在界面上展示「Magisk 27.0」这类信息。
         markGranted(true)
-        val versionRaw = execSu("su -v")?.output?.trim().orEmpty()
-        val kind = parseKind(versionRaw).takeIf { it != Kind.NONE }
-            ?: detectKindByPackage(AxAppContextHolder.context).takeIf { it != Kind.NONE }
-            ?: detectKindByDataDir().takeIf { it != Kind.NONE }
-            ?: Kind.OTHER
+        val status = statusFromFingerprint(fields)
+        lastStatus = status
+        persistFingerprint(status)
+        return status
+    }
 
+    /**
+     * 只采指纹（已授权后调用）：不会再次触发管理器弹窗（已授权时管理器静默放行）。
+     */
+    fun fingerprint(): Status {
+        val exec = execSu(FINGERPRINT_SCRIPT) ?: return lastStatus
+        val fields = parseFingerprint(exec.output)
+        if (!fields["ID"].orEmpty().contains("uid=0")) return lastStatus
+        val status = statusFromFingerprint(fields)
+        lastStatus = status
+        persistFingerprint(status)
+        return status
+    }
+
+    private fun persistFingerprint(status: Status) {
+        runCatching {
+            prefs()?.edit()
+                ?.putString(KEY_KIND, status.kind.name)
+                ?.putString(KEY_VERSION, status.version)
+                ?.putString(KEY_MODE, status.mode.name)
+                ?.apply()
+        }
+    }
+
+    // ==================================================================================
+    // 指纹采集
+    // ==================================================================================
+
+    /**
+     * 一次性采集 root 指纹的 shell 片段（整段作为 `su -c` 的一条命令执行）。
+     *
+     * 每行以 `@@KEY=value` 输出，由 [parseFingerprint] 解析。覆盖：
+     *  - `su -v` / `su -V`（三家统一「版本:后缀」：`MAGISKSU` / `KernelSU` / `APatch`）；
+     *  - `command -v su` / `readlink -f`（su 落点）；
+     *  - `/proc/modules` 里的 kernelsu 计数、`/sys/module/kernelsu`、`ksu/lib 下的 ko`；
+     *  - `/data/adb/{ksu,ap,magisk}` 与 `/data/adb/ap/modules.img`；
+     *  - `$APATCH $KERNELPATCH $KSU $KSU_VER $KSU_LATE_LOAD`。
+     */
+    private val FINGERPRINT_SCRIPT: String = """
+        echo "@@ID=$(id 2>/dev/null)"
+        echo "@@SU_V=$(su -v 2>/dev/null | tr '\n' ' ')"
+        echo "@@SU_V_CODE=$(su -V 2>/dev/null | tr '\n' ' ')"
+        echo "@@SU_PATH=$(command -v su 2>/dev/null)"
+        echo "@@SU_REAL=$(readlink -f "$(command -v su 2>/dev/null)" 2>/dev/null)"
+        echo "@@KSU_SYS=$([ -e /sys/module/kernelsu ] && echo 1 || echo 0)"
+        echo "@@KSU_PROC=$(grep -c kernelsu /proc/modules 2>/dev/null)"
+        echo "@@KSU_KO=$(ls /data/adb/ksu/lib/*.ko 2>/dev/null | tr '\n' ' ')"
+        echo "@@KSU_DIR=$([ -d /data/adb/ksu ] && echo 1 || echo 0)"
+        echo "@@AP_DIR=$([ -d /data/adb/ap ] && echo 1 || echo 0)"
+        echo "@@AP_IMG=$([ -e /data/adb/ap/modules.img ] && echo 1 || echo 0)"
+        echo "@@MG_DIR=$([ -d /data/adb/magisk ] && echo 1 || echo 0)"
+        echo "@@ENV_APATCH=${'$'}{APATCH:-}"
+        echo "@@ENV_KERNELPATCH=${'$'}{KERNELPATCH:-}"
+        echo "@@ENV_KSU=${'$'}{KSU:-}"
+        echo "@@ENV_KSU_VER=${'$'}{KSU_VER:-}"
+        echo "@@ENV_KSU_LATE=${'$'}{KSU_LATE_LOAD:-}"
+    """.trimIndent()
+
+    /** 把 `@@KEY=value` 形式的输出解析成 Map（非 `@@` 行忽略）。 */
+    private fun parseFingerprint(raw: String): Map<String, String> {
+        val out = HashMap<String, String>()
+        raw.lineSequence().forEach { line ->
+            val i = line.indexOf("@@")
+            if (i < 0) return@forEach
+            val body = line.substring(i + 2)
+            val eq = body.indexOf('=')
+            if (eq <= 0) return@forEach
+            out[body.substring(0, eq).trim()] = body.substring(eq + 1).trim()
+        }
+        return out
+    }
+
+    /**
+     * 按 §二.2 的顺序从指纹里判定 Kind / WorkMode / Version：
+     *
+     *  1. `su -v` 后缀含 `MAGISKSU` → Magisk → [WorkMode.MAGIC_MOUNT]；
+     *  2. 含 `KernelSU` → KernelSU → 再分 LKM / GKI（正向证据优先：
+     *     `/proc/modules` 有 kernelsu、`/sys/module/kernelsu`、`ksu/lib 下的 ko`、
+     *     `KSU_LATE_LOAD=1` → LKM；有 `/data/adb/ksu` 又无 LKM 证据 → GKI）；
+     *  3. 含 `APatch` → APatch → [WorkMode.KERNEL_PATCH]；
+     *  4. 都没有 → 降级：`APATCH/KERNELPATCH` 环境变量 → 数据目录 → su 路径 →
+     *     最后 OTHER（临时目录里的 su → TEMPORARY）。
+     */
+    private fun statusFromFingerprint(f: Map<String, String>): Status {
+        val suV = f["SU_V"].orEmpty().trim()
+        val upper = suV.uppercase()
+        val ksuLate = f["ENV_KSU_LATE"].orEmpty().trim()
+            .let { it == "1" || it.equals("true", ignoreCase = true) }
+        val ksuLkmEvidence = ksuLate ||
+                f["KSU_SYS"] == "1" ||
+                (f["KSU_PROC"].orEmpty().toIntOrNull() ?: 0) > 0 ||
+                f["KSU_KO"].orEmpty().isNotBlank()
+        val ksuMode = when {
+            ksuLkmEvidence -> WorkMode.LKM
+            f["KSU_DIR"] == "1" -> WorkMode.GKI
+            else -> WorkMode.LKM
+        }
+        val suPath = f["SU_PATH"].orEmpty().ifBlank { f["SU_REAL"].orEmpty() }
+            .ifBlank { findSuBinary().orEmpty() }
+        val envApatch = f["ENV_APATCH"].orEmpty().isNotBlank() ||
+                f["ENV_KERNELPATCH"].orEmpty().isNotBlank()
+
+        val kind: Kind
+        val mode: WorkMode
+        when {
+            upper.contains("MAGISKSU") || upper.contains("MAGISK") -> {
+                kind = Kind.MAGISK
+                mode = WorkMode.MAGIC_MOUNT
+            }
+            upper.contains("KERNELSU") || upper.contains("KSU") -> {
+                kind = Kind.KERNELSU
+                mode = ksuMode
+            }
+            upper.contains("APATCH") -> {
+                kind = Kind.APATCH
+                mode = WorkMode.KERNEL_PATCH
+            }
+            envApatch -> {
+                kind = Kind.APATCH
+                mode = WorkMode.KERNEL_PATCH
+            }
+            f["MG_DIR"] == "1" -> {
+                kind = Kind.MAGISK
+                mode = WorkMode.MAGIC_MOUNT
+            }
+            f["KSU_DIR"] == "1" || ksuLkmEvidence -> {
+                kind = Kind.KERNELSU
+                mode = ksuMode
+            }
+            f["AP_DIR"] == "1" || f["AP_IMG"] == "1" -> {
+                kind = Kind.APATCH
+                mode = WorkMode.KERNEL_PATCH
+            }
+            suPath.contains("/data/adb/ksu") -> {
+                kind = Kind.KERNELSU
+                mode = ksuMode
+            }
+            suPath.contains("/data/adb/ap") -> {
+                kind = Kind.APATCH
+                mode = WorkMode.KERNEL_PATCH
+            }
+            suPath.contains("/data/adb/magisk") || suPath.contains("/debug_ramdisk") -> {
+                kind = Kind.MAGISK
+                mode = WorkMode.MAGIC_MOUNT
+            }
+            else -> {
+                kind = Kind.OTHER
+                mode = if (looksTemporaryRoot(suPath.ifBlank { null })) {
+                    WorkMode.TEMPORARY
+                } else {
+                    WorkMode.NONE
+                }
+            }
+        }
         return Status(
             state = State.GRANTED,
             kind = kind,
-            version = parseVersion(versionRaw),
-            detail = versionRaw.take(120),
-            mode = detectWorkMode(kind, versionRaw, findSuBinary()),
-        ).also { lastStatus = it }
-    }
-
-    /**
-     * 判断 root 的**工作方式**。
-     *
-     * @param kind       管理器类型
-     * @param versionRaw `su -v` 的原始输出（拿不到就传空串）
-     * @param suPath     su 二进制路径（拿不到就传 null）
-     */
-    private fun detectWorkMode(kind: Kind, versionRaw: String, suPath: String?): WorkMode {
-        val upper = versionRaw.uppercase()
-        return when (kind) {
-            // Magisk 挂载模块用的就是 magic mount
-            Kind.MAGISK -> WorkMode.MAGIC_MOUNT
-            // APatch = 内核补丁（KernelPatch）
-            Kind.APATCH -> WorkMode.KERNEL_PATCH
-            Kind.KERNELSU -> {
-                // 顺序原则：【先找 LKM 的正向证据，找不到正向证据才谈 GKI】。
-                //
-                // 旧实现是反的 —— 「LKM 证据没命中就兜底成 GKI」，于是临时 root
-                // （ko 动态加载、没有持久化安装、/sys/module 条目常常读不到）必然被
-                // 误标成 root(GKI)。临时 root 的实际形态就是可加载内核模块，应显示 LKM。
-                when {
-                    // ① 版本串里自带运行方式，直接采信
-                    upper.contains("LKM") -> WorkMode.LKM
-                    upper.contains("GKI") -> WorkMode.GKI
-                    // ② /sys/module 条目、/data/adb/ksu/lib/*.ko
-                    isKernelModulePresent() -> WorkMode.LKM
-                    // ③ /proc/modules 里有 kernelsu —— 模块已加载（临时 root 的典型特征）
-                    isModuleLoadedInProc() -> WorkMode.LKM
-                    // ④ 没有持久化安装目录：只可能是动态/临时加载
-                    !hasKsuInstallDir() -> WorkMode.LKM
-                    // ⑤ 有持久化安装且完全没有 LKM 证据，才判内核内置
-                    else -> WorkMode.GKI
-                }
-            }
-            // 未知管理器：没有管理器数据目录、su 又落在临时目录 → 视为漏洞临时 root
-            Kind.OTHER -> if (looksTemporaryRoot(suPath)) WorkMode.TEMPORARY else WorkMode.NONE
-            Kind.NONE -> WorkMode.NONE
-        }
-    }
-
-    /** KernelSU 是否以「可加载内核模块」方式运行。 */
-    private fun isKernelModulePresent(): Boolean {
-        val markers = listOf(
-            "/sys/module/kernelsu",
-            "/data/adb/ksu/lib/kernelsu.ko",
-            "/data/adb/ksu/lib/kernelsu_kernelsu.ko",
+            version = parseVersion(suV),
+            detail = suV.take(160),
+            mode = mode,
         )
-        return markers.any { runCatching { File(it).exists() }.getOrDefault(false) }
     }
-
-    /**
-     * `/proc/modules` 里是否已加载 kernelsu 模块。
-     *
-     * 临时 root（ko 动态加载）不会留下持久化的管理目录，但模块一旦加载，
-     * 内核会把它列在 `/proc/modules` 里 —— 这是判 LKM 最直接的证据。
-     */
-    private fun isModuleLoadedInProc(): Boolean = runCatching {
-        File("/proc/modules").readText().contains("kernelsu", ignoreCase = true)
-    }.getOrDefault(false)
-
-    /** KernelSU 是否有持久化安装目录（有 = 可能写进内核镜像；没有 = 只可能是动态加载）。 */
-    private fun hasKsuInstallDir(): Boolean =
-        runCatching { File("/data/adb/ksu").exists() }.getOrDefault(false)
 
     /** 临时 root 的痕迹：su 落在临时目录，且没有任何管理器数据目录。 */
     private fun looksTemporaryRoot(suPath: String?): Boolean {
         val tempPaths = listOf("/data/local/tmp/", "/data/local/bin/", "/dev/", "/cache/")
         val inTemp = suPath != null && tempPaths.any { suPath.startsWith(it) }
-        // su 由进程 PATH 提供（probe 找不到落点）时，若也没有任何管理器目录，同样按临时处理
+        // su 由进程 PATH 提供（找不到落点）时，若也没有任何管理器目录，同样按临时处理
         val noManagerDir = detectKindByDataDir() == Kind.NONE
         return inTemp || (suPath == null && noManagerDir)
-    }
-
-    /** 直接从 `su -v` 里解析方案关键字；拿不到版本串时由调用方回退到包名/目录判断。 */
-    private fun parseKind(raw: String): Kind {
-        val upper = raw.uppercase()
-        return when {
-            upper.contains("KERNELSU") || upper.contains("KSU") -> Kind.KERNELSU
-            upper.contains("APATCH") || upper.contains("A-PATCH") -> Kind.APATCH
-            upper.contains("MAGISK") -> Kind.MAGISK
-            else -> Kind.NONE
-        }
     }
 
     /**
      * 从 `su -v` 的原始输出里抠版本号。
      *
      * 三种方案的格式各不相同，这里取「第一个看起来像版本号的片段」：
-     *  - Magisk   `27.0:MAGISK:R`      → 27.0
-     *  - KernelSU `KernelSU:0.9.5`     → 0.9.5
-     *  - APatch   `APATCH:0.10.7`      → 0.10.7
+     *  - Magisk   `27.0:MAGISKSU`      → 27.0
+     *  - KernelSU `0.9.5:KernelSU`     → 0.9.5
+     *  - APatch   `0.10.7:APatch`      → 0.10.7
      */
     private fun parseVersion(raw: String): String {
         if (raw.isBlank()) return ""
@@ -378,8 +501,10 @@ object RootManager {
         return raw.lineSequence().firstOrNull()?.take(24).orEmpty()
     }
 
-    /** 通过 PackageManager 找已安装的管理器。隐藏包名的场景会返回 [Kind.NONE]。 */
-    private fun detectKindByPackage(context: Context?): Kind {
+    /**
+     * 仅作为「root 痕迹」用的包名探测：**不再用于判定 Kind**（隐藏包名会失效）。
+     */
+    private fun detectManagerPackage(context: Context?): Kind {
         val ctx = context ?: AxAppContextHolder.context ?: return Kind.NONE
         val pm = ctx.packageManager ?: return Kind.NONE
         for (kind in listOf(Kind.MAGISK, Kind.KERNELSU, Kind.APATCH)) {
@@ -424,7 +549,9 @@ object RootManager {
         return null
     }
 
-    /** 通过数据目录反推方案（读不到目录权限时静默跳过）。 */
+    /**
+     * 数据目录是否存在（**只作 root 痕迹**，不用于判定 Kind；读不到静默跳过）。
+     */
     private fun detectKindByDataDir(): Kind {
         for (kind in listOf(Kind.MAGISK, Kind.KERNELSU, Kind.APATCH)) {
             val dir = kind.dataDir ?: continue

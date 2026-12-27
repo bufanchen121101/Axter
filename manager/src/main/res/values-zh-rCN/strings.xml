@@ -764,7 +764,7 @@
     <string name="liquid_glass_press_desc">按压玻璃控件时轻微鼓起并增强高光。</string>
     <!-- 自定义背景（设置 → 外观） -->
     <string name="custom_background_title">自定义背景</string>
-    <string name="custom_background_desc">从相册选一张照片作为软件背景，卡片变为玻璃质感并带一圈柔和的白色描边，文字保持清晰。</string>
+    <string name="custom_background_desc">从相册选一张照片作为软件背景，普通卡片变为毛玻璃质感，文字保持清晰。</string>
     <string name="custom_background_crop_title">裁剪背景</string>
     <string name="custom_background_crop_hint">双指缩放、拖动调整；取景框与手机屏幕比例一致。</string>
     <string name="custom_background_crop_cancel">取消</string>
@@ -791,7 +791,16 @@
     <string name="boot_start_discovering_port">正在发现无线调试端口…</string>
     <string name="boot_start_connecting">正在连接 127.0.0.1…</string>
     <string name="boot_start_retrying">正在重试…</string>
+    <string name="boot_start_waiting_wifi">正在等待 Wi-Fi 就绪…</string>
+    <string name="boot_start_wifi_not_trusted">此 Wi-Fi 尚未允许无线调试，请到 开发者选项 → 无线调试 允许一次。</string>
     <string name="boot_start_success">Axter 已启动。</string>
+    <string name="boot_start_last_title">上次开机自启动</string>
+    <string name="boot_start_last_none">尚无开机自启动记录。</string>
+    <string name="boot_start_last_starting">已触发，等待结果…</string>
+    <string name="boot_start_last_ok">成功</string>
+    <string name="boot_start_last_no_wifi">失败：Wi-Fi 未就绪</string>
+    <string name="boot_start_last_wifi_not_trusted">失败：此 Wi-Fi 尚未允许无线调试</string>
+    <string name="boot_start_last_failed">失败</string>
     <string name="boot_start_failed">开机自启失败。点击打开 Axter 手动激活。</string>
     <string name="boot_start_autostart_title">允许自启动</string>
     <string name="boot_start_autostart_desc">部分系统会拦截开机广播，请到自启动白名单中允许 Axter。</string>
@@ -955,4 +964,38 @@
     <string name="reboot_confirm_title">重启设备？</string>
     <string name="reboot_confirm_body">设备将立即重启，未保存的进度会丢失。</string>
     <string name="root_shell_start_failed">以 root 启动服务失败</string>
+    <!-- 【v1.6.0 · DO API 授权】 -->
+    <string name="do_api_manage_button">管理授权 API</string>
+    <string name="do_api_dialog_title">设备所有者 API 授权</string>
+    <string name="do_api_dialog_desc">勾选的 API 不允许该软件调用；什么都不勾即不做限制。</string>
+    <string name="do_api_scope_package_fmt">仅本软件：%1$s（Binder / Dhizuku 直连调用）</string>
+    <string name="do_api_search_hint">搜索 API…</string>
+    <string name="do_api_group_cmd">命令（cmd:）</string>
+    <string name="do_api_group_dpm">DevicePolicyManager 方法（dpm:，含隐藏 API）</string>
+    <string name="do_api_blocked_count">已禁止：%1$d</string>
+    <string name="do_api_empty_result">没有匹配的 API</string>
+    <string name="do_api_saved">授权列表已保存</string>
+    <string name="do_api_entry_desc">这个软件以设备所有者身份可调用的 API（勾选 = 禁止调用）</string>
+    <string name="shell_api_manage_button">自定义授予软件 shell 的 API</string>
+    <string name="shell_api_inline_entry">调用API管理</string>
+    <string name="shell_api_entry_desc">这个软件经 shell 服务可调用的 API（勾选 = 禁止调用）</string>
+    <string name="shell_api_dialog_title">自定义授予软件 shell 的 API</string>
+    <string name="shell_api_dialog_desc">上方 Shell API：勾选 = 禁止调用；下方 Android 权限：勾选 = 授予。什么都不勾 = 不做限制。该软件获得 shell 权限后名单才会生效。</string>
+    <string name="shell_api_exec_uid_title">执行身份（UID）</string>
+    <string name="shell_api_exec_root">Root (0)</string>
+    <string name="shell_api_exec_system">系统 (1000)</string>
+    <string name="shell_api_exec_shell">Shell (2000)</string>
+    <string name="shell_api_search_hint">搜索 API…</string>
+    <string name="shell_api_blocked_count">已禁止：%1$d</string>
+    <string name="shell_api_allow_binder_title">允许任意 Binder 转发（transactRemote）</string>
+    <string name="shell_api_allow_binder_desc">关闭时禁止 transactRemote。它能向任意系统服务转发事务、绕过上面的逐 API 名单，默认必须关闭。</string>
+    <string name="shell_api_perm_section">Android 权限（勾选 = 授予）</string>
+    <string name="shell_api_perm_section_hint">ADB 走 ADB 通道，ROOT/ROOT-SHELL 走 root 通道；受系统保护级别限制，可能无法生效。</string>
+    <string name="shell_api_perm_type">%1$s · 可能无法生效</string>
+    <string name="shell_api_applying">处理中…</string>
+    <string name="shell_api_saved">shell API 授权已保存</string>
+    <string name="shell_exec_uid_entry_title">Root执行 UID</string>
+    <string name="shell_exec_uid_entry_desc">该软件经 shell 服务执行命令时的真实 uid，默认 2000</string>
+    <string name="shell_exec_uid_root_only">当前未取得 root，只能使用 Shell (2000)</string>
+    <string name="shell_exec_uid_saved">执行 UID 已保存</string>
 </resources>

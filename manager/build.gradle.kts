@@ -43,7 +43,7 @@ android {
             // 若沿用全局 versionCode=8，install -r 会报 VERSION_DOWNGRADE，必须卸载。
             // 这里给 manages flavor 单独指定 ≥14800 的 versionCode，实现直接覆盖安装。
             // versionName 与原值保持一致，避免部分厂商对 versionName 降级做额外校验。
-            versionCode = 15026
+            versionCode = 16000
             versionName = "1.4.8.r349"
         }
     }
@@ -171,4 +171,73 @@ tasks.matching { it.name.startsWith("preBuild") }.configureEach {
 // 否则不同 AGP 版本任务顺序差异会让仓库里的旧 dex 再次被打进包里。
 tasks.matching { it.name.contains("Assets") && it.name.startsWith("merge") }.configureEach {
     dependsOn(":reignite:assembleRelease")
+}
+// 【1.6.0 · 全局安全设置 · 文件层】libsec.so（LD_PRELOAD 禁写拦截）。
+// 源码 manager/src/main/cpp/sec/libsec.c → 产物 manager/src/main/assets/security/libsec-<abi>.so
+// （随 assets 进 APK，App 侧再部署到 $AXERONDIR/security/lib/libsec.so）。
+// 三个 ABI 都用 CI 的 NDK clang 直接编，编译命令与方案实测一致：
+//   clang --target=<triple> --sysroot=<ndk>/sysroot -shared -fPIC -O2 -nostdlib -lc
+val secLibSource = layout.projectDirectory.file("src/main/cpp/sec/libsec.c").asFile
+val secLibOutDir = layout.projectDirectory.dir("src/main/assets/security").asFile
+val buildSecLib = tasks.register("buildSecLib") {
+    group = "build"
+    description = "Compile libsec.so (LD_PRELOAD file-layer write guard) into assets/security"
+    inputs.file(secLibSource)
+    outputs.dir(secLibOutDir)
+    doLast {
+        val sdk = System.getenv("ANDROID_HOME")
+            ?: System.getenv("ANDROID_SDK_ROOT")
+            ?: error("buildSecLib: ANDROID_HOME / ANDROID_SDK_ROOT not set")
+        val ndkRoot = File(sdk, "ndk")
+        val ndk = ndkRoot.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name }?.lastOrNull()
+            ?: error("buildSecLib: NDK not found under $ndkRoot")
+        val prebuilt = File(ndk, "toolchains/llvm/prebuilt")
+            .listFiles()?.firstOrNull { it.isDirectory }
+            ?: error("buildSecLib: NDK llvm prebuilt not found under $ndk")
+        val clang = File(prebuilt, "bin/clang")
+        if (!clang.isFile) error("buildSecLib: clang not found: $clang")
+        val sysroot = File(prebuilt, "sysroot")
+        val targets = linkedMapOf(
+            "arm64-v8a" to "aarch64-linux-android28",
+            "armeabi-v7a" to "armv7a-linux-androideabi28",
+            "x86_64" to "x86_64-linux-android28"
+        )
+        secLibOutDir.mkdirs()
+        for ((abi, triple) in targets) {
+            val out = File(secLibOutDir, "libsec-$abi.so")
+            val cmd = listOf(
+                clang.absolutePath,
+                "--target=$triple",
+                "--sysroot=${sysroot.absolutePath}",
+                "-shared", "-fPIC", "-O2", "-nostdlib", "-lc",
+                // 【v5.8】API28 默认 emulated TLS（要 __emutls_get_address），-nostdlib 不链 compiler-rt
+                // → 未解析符号 + BIND_NOW = linker 拒绝加载整个 .so。显式关掉，并用下面的 nm 检查兜底。
+                "-fno-emulated-tls",
+                "-o", out.absolutePath,
+                secLibSource.absolutePath
+            )
+            val proc = ProcessBuilder(cmd).redirectErrorStream(true).start()
+            val log = proc.inputStream.bufferedReader().use { it.readText() }
+            val rc = proc.waitFor()
+            if (rc != 0) error("buildSecLib: $abi compile failed (rc=$rc):\n$log")
+            if (!out.isFile || out.length() == 0L) error("buildSecLib: $abi output empty")
+            // 【v5.8】构建期检查：未定义符号里出现 __emutls_get_address 就失败（坏库会让带
+            // LD_PRELOAD 的 sh 全部起不来，宁可构建失败也不能发出去）。
+            val nm = File(prebuilt, "bin/llvm-nm")
+            if (nm.isFile) {
+                val nmProc = ProcessBuilder(nm.absolutePath, "-u", out.absolutePath)
+                    .redirectErrorStream(true).start()
+                val nmOut = nmProc.inputStream.bufferedReader().use { it.readText() }
+                nmProc.waitFor()
+                if (nmOut.contains("__emutls_get_address")) {
+                    error("buildSecLib: $abi has unresolved __emutls_get_address (emulated TLS):\n$nmOut")
+                }
+            }
+            println("buildSecLib: $abi -> ${out.name} (${out.length()} bytes)")
+        }
+    }
+}
+tasks.matching { it.name.startsWith("preBuild") }.configureEach { dependsOn(buildSecLib) }
+tasks.matching { it.name.contains("Assets") && it.name.startsWith("merge") }.configureEach {
+    dependsOn(buildSecLib)
 }

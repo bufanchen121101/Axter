@@ -1,0 +1,659 @@
+#!/system/bin/sh
+# secpolicy - Axter 全局安全设置 引擎（uid 2000 / shell）
+#
+# 独立安全层：命令层 PATH 过滤 + 策略 / 日志 / 模块视图。
+# 与 ShimMount / LinkMount 的挂载逻辑完全独立：
+#   - 只在自己的目录（$BASE/security）下读写；
+#   - 不改 shimmount / linkmount 的规则、开关与脚本；
+#   - 开关关闭（enabled 标记不存在）时 bin 被删掉，注入端读不到标记就不注入，行为与原来一致。
+#
+# 用法: security.sh <command> [args]
+#   init | on | off | status | policy-show | policy-write | bin
+#   | log [n] | log-clear | view-show | view-clear | setting-values | version
+
+BASE=${AXM_SEC_BASE:-/data/user_de/0/com.android.shell/axeron/security}
+POLICY=$BASE/policy.conf
+ENABLED=$BASE/enabled
+BIN=$BASE/bin
+LIB=$BASE/lib
+STATE=$BASE/state
+LOGDIR=$BASE/log
+LOG=$LOGDIR/deny.log
+VER=1
+
+# ---------------------------------------------------------------- 临时目录自愈
+# mksh 写 heredoc（cat <<EOF）需要可写 TMPDIR；App 拉起引擎时可能带着不可写的 TMPDIR。
+# 发现不可写就换成自己的可写临时目录并重启一次自己（同 shimmount 的处理）。
+AXM_TMPDIR_SAFE=${AXM_TMPDIR:-/data/local/tmp}
+if [ -z "${TMPDIR:-}" ] || [ ! -w "${TMPDIR:-/nonexistent}" ]; then
+  if [ -d "$AXM_TMPDIR_SAFE" ] && [ -w "$AXM_TMPDIR_SAFE" ]; then
+    exec env TMPDIR="$AXM_TMPDIR_SAFE" sh "$0" "$@"
+  fi
+fi
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+
+# ---------------------------------------------------------------- 默认策略
+_default_policy() {
+  cat <<'POLICY_EOF'
+# Axter 全局安全设置 · 策略文件（v1）
+# 以 # 开头是注释；key=value，一行一条，可重复。
+# 受保护应用：命令参数里出现包名（pkg 或 pkg/...）就拦（重复写多条）
+# app=com.android.camera
+# 禁写路径（文件层，libsec.so 拦截）：前缀匹配，写类操作命中就拦
+# path=/storage/emulated/0/Android/data/com.android.camera
+# 禁改的 settings 键：<system|secure|global>:<key>
+setting=secure:mock_location
+setting=secure:enabled_accessibility_services
+setting=secure:accessibility_enabled
+setting=secure:enabled_notification_listeners
+setting=secure:default_input_method
+setting=secure:install_non_market_apps
+setting=global:adb_enabled
+setting=global:development_settings_enabled
+POLICY_EOF
+}
+
+# ---------------------------------------------------------------- 基础命令
+cmd_init() {
+  mkdir -p "$BASE" "$STATE" "$LOGDIR" || die "cannot create $BASE"
+  if [ ! -f "$POLICY" ]; then
+    _default_policy > "$POLICY.tmp.$$" || die "cannot write policy"
+    mv -f "$POLICY.tmp.$$" "$POLICY" || { rm -f "$POLICY.tmp.$$"; die "cannot install policy"; }
+  fi
+  # 没开开关时不留 bin / lib（关着就是不存在）
+  [ -f "$ENABLED" ] || rm -rf "$BIN" "$LIB" 2>/dev/null
+  echo "init: $BASE"
+}
+
+cmd_on() {
+  mkdir -p "$BASE" "$STATE" "$LOGDIR" || die "cannot create $BASE"
+  [ -f "$POLICY" ] || { _default_policy > "$POLICY.tmp.$$" && mv -f "$POLICY.tmp.$$" "$POLICY"; }
+  : > "$ENABLED" || die "cannot create $ENABLED"
+  _gen_bin || die "generate bin failed"
+  echo "on"
+}
+
+cmd_off() {
+  rm -f "$ENABLED" 2>/dev/null
+  rm -rf "$BIN" "$LIB" 2>/dev/null
+  # 关掉后「模块视图假值」一并清掉（【v5.6 · B4】按模块分文件，含旧版全局 view.tsv）
+  rm -f "$STATE"/view.*.tsv "$STATE/view.tsv" 2>/dev/null
+  echo "off"
+}
+
+_policy_count() {
+  _n=$(grep -c "^$1=" "$POLICY" 2>/dev/null)
+  [ -z "$_n" ] && _n=0
+  printf '%s' "$_n"
+}
+
+cmd_status() {
+  _on=0; [ -f "$ENABLED" ] && _on=1
+  _bin=0; [ -x "$BIN/cmd" ] && _bin=1
+  _ls=0
+  if [ -f "$LOG" ]; then
+    _ls=$(wc -c < "$LOG" 2>/dev/null | tr -d ' ')
+    [ -z "$_ls" ] && _ls=0
+  fi
+  echo "enabled=$_on"
+  echo "apps=$(_policy_count app)"
+  echo "paths=$(_policy_count path)"
+  echo "settings=$(_policy_count setting)"
+  echo "bin=$_bin"
+  echo "logsize=$_ls"
+  echo "version=$VER"
+}
+
+cmd_policy_show() {
+  [ -f "$POLICY" ] && cat "$POLICY" 2>/dev/null
+  return 0
+}
+
+# policy-write：整份策略从 stdin 读入 → 校验 → 原子替换（临时文件 + rename）。
+# 读端（cmd 包装器）每次现读策略文件，写入成功即热生效。
+cmd_policy_write() {
+  _t="$POLICY.tmp.$$"
+  cat > "$_t" 2>/dev/null || { rm -f "$_t"; die "stdin write failed"; }
+  _err=$(awk '
+    BEGIN { ok = 1 }
+    /^[ \t]*$/ { next }
+    /^[ \t]*#/ { next }
+    {
+      i = index($0, "=")
+      if (i <= 1) { printf "bad line: %s\n", $0; ok = 0; next }
+      k = substr($0, 1, i - 1)
+      v = substr($0, i + 1)
+      gsub(/\r/, "", v)
+      # 【v5.6】旧策略的 mode= / pm= 行：兼容忽略（不报错、不写入新文件）
+      if (k == "mode" || k == "pm") { next }
+      if (k == "app") {
+        if (v !~ /^[A-Za-z0-9_][A-Za-z0-9._]*$/) { printf "bad app: %s\n", v; ok = 0 }
+        next
+      }
+      if (k == "path") {
+        # 绝对路径 + 不允许 .. 段（归一化在 libsec.so 里做，这里只挡明显非法的）
+        if (v !~ /^\// || v ~ /(^|\/)\.\.(\/|$)/) { printf "bad path: %s\n", v; ok = 0 }
+        next
+      }
+      if (k == "setting") {
+        if (v !~ /^(system|secure|global):[A-Za-z0-9_.-]+$/) { printf "bad setting: %s\n", v; ok = 0 }
+        next
+      }
+      printf "unknown key: %s\n", k; ok = 0
+    }
+    END { exit(ok ? 0 : 1) }
+  ' "$_t" 2>&1)
+  if [ $? -ne 0 ]; then
+    rm -f "$_t"
+    echo "$_err" >&2
+    exit 1
+  fi
+  # 【v5.6】旧行（mode= / pm=）从新文件里剔除，旧策略整份保存后自然消失
+  if awk '!/^(mode|pm)=/' "$_t" > "$_t.flt" 2>/dev/null; then
+    mv -f "$_t.flt" "$_t" 2>/dev/null || rm -f "$_t.flt"
+  fi
+  mv -f "$_t" "$POLICY" || { rm -f "$_t"; die "replace policy failed"; }
+  echo "ok"
+}
+
+cmd_log() {
+  _n=${1:-100}
+  [ -f "$LOG" ] || return 0
+  tail -n "$_n" "$LOG" 2>/dev/null
+  return 0
+}
+
+# ---------------------------------------------------------------- setting-values
+# 输出策略里每个 setting= 的**当前系统值**：ns<TAB>key<TAB>%XX值（空 = 未设置）。
+# 直接调 /system/bin/settings（绝对路径，不走安全层包装器）→ 读到的是真实系统值，
+# 与「模块被拦时 settings get 读到假值」是两回事。
+_sec_esc() {  # stdin -> %XX（与 bin/_axsec.sh 的 _ax_esc 同规则）
+  od -An -v -tx1 | awk '
+    function hv(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+    {
+      for (i = 1; i <= NF; i++) {
+        h = $(i)
+        v = hv(substr(h, 1, 1)) * 16 + hv(substr(h, 2, 1))
+        if ((v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || v == 46 || v == 95 || v == 45) printf "%c", v
+        else printf "%%%02X", v
+      }
+    }'
+}
+
+cmd_setting_values() {
+  [ -f "$POLICY" ] || return 0
+  # 去重后的 ns:key 列表
+  _keys=$(awk '
+    /^setting=/ {
+      v = substr($0, 9); gsub(/\r/, "", v)
+      if (v ~ /^(system|secure|global):[A-Za-z0-9_.-]+$/) print v
+    }' "$POLICY" 2>/dev/null | awk '!seen[$0]++')
+  [ -n "$_keys" ] || return 0
+  # 每个命名空间只调一次 settings list（比逐键 settings get 少起进程）
+  for _ns in system secure global; do
+    _sub=$(printf '%s\n' "$_keys" | awk -F: -v ns="$_ns" '$1 == ns { k = $0; sub(/^[^:]*:/, "", k); print k }')
+    [ -n "$_sub" ] || continue
+    _list=$(/system/bin/settings list "$_ns" 2>/dev/null)
+    printf '%s\n' "$_sub" | while IFS= read -r _k; do
+      [ -n "$_k" ] || continue
+      _v=$(printf '%s\n' "$_list" | awk -v k="$_k" 'index($0, k "=") == 1 { print substr($0, length(k) + 2); exit }')
+      _ev=$(printf '%s' "$_v" | _sec_esc)
+      printf '%s\t%s\t%s\n' "$_ns" "$_k" "$_ev"
+    done
+  done
+  return 0
+}
+
+# ---------------------------------------------------------------- bin 生成
+# 生成 $BIN 下的命令层包装器。全部为纯文本脚本：
+#   cmd        - 命中策略：无输出 + exit 0；未命中：exec 下一层（ShimMount bin → LinkMount bin → 系统 cmd）
+#   monkey     - 受保护应用（`-p <包名>`）
+#   content    - 受保护的 settings 键（写类子命令，解析 --uri 的 namespace 与 --where/--bind 的 name）
+#   input / screencap / screenrecord / app_process - 透传（占位，后续阶段扩展）
+# 转发一律用绝对路径，绝不通过 PATH 再调回自己（否则会无限递归）。
+_gen_bin() {
+  mkdir -p "$BIN" || return 1
+
+  _w() {  # _w <名称>：从 stdin 写 $BIN/<名称>（@SEC@ 替换为实际目录）
+    _t="$BIN/$1.tpl"
+    cat > "$_t" || return 1
+    sed "s|@SEC@|$BASE|g" "$_t" > "$BIN/$1" || { rm -f "$_t"; return 1; }
+    rm -f "$_t"
+    return 0
+  }
+
+  _w _axsec.sh <<'AXSEC_LIB'
+# Axter 全局安全设置 · 公共函数（自动生成，不要手改）
+SEC='@SEC@'
+LB=/data/user_de/0/com.android.shell/axeron/linkmount
+NL='
+'
+APPS=
+SETKEYS=
+PATHS=
+
+_ax_read_policy() {
+  APPS=; SETKEYS=; PATHS=
+  [ -f "$SEC/policy.conf" ] || return 0
+  while IFS='=' read -r _k _v || [ -n "$_k" ]; do
+    case "$_k" in ''|'#'*) continue ;; esac
+    _v=${_v%$'\r'}
+    case "$_k" in
+      app) if [ -n "$_v" ]; then APPS="$APPS$_v$NL"; fi ;;
+      setting) if [ -n "$_v" ]; then SETKEYS="$SETKEYS$_v$NL"; fi ;;
+      path) if [ -n "$_v" ]; then PATHS="$PATHS$_v$NL"; fi ;;
+    esac
+  done < "$SEC/policy.conf"
+}
+
+_ax_has() { case "$NL$1$NL" in *"$NL$2$NL"*) return 0 ;; esac; return 1; }
+
+_ax_log() {
+  mkdir -p "$SEC/log" 2>/dev/null
+  _lf="$SEC/log/deny.log"
+  printf '%s\t%s\t%s\n' "$(date +%s 2>/dev/null)" "$1" "$2" >> "$_lf" 2>/dev/null
+  _sz=$(wc -c < "$_lf" 2>/dev/null | tr -d ' ')
+  case "$_sz" in
+    ''|*[!0-9]*) : ;;
+    *)
+      if [ "$_sz" -gt 65536 ]; then
+        tail -n 200 "$_lf" > "$_lf.t" 2>/dev/null && mv -f "$_lf.t" "$_lf" 2>/dev/null
+      fi
+      ;;
+  esac
+}
+
+_ax_block() { _ax_log "$1" "$2"; exit 0; }
+
+# ---------- 【v5.6 · B4/B5】模块视图假值：按模块分文件 + 值 %XX 转义 ----------
+# 存储：state/view.<AXM_ID>.tsv（没有 AXM_ID 用 view._.tsv）；行：ns<TAB>key<TAB>转义值
+_ax_view_file() {
+  _vid="${AXM_ID:-}"
+  case "$_vid" in
+    ''|*[!A-Za-z0-9._-]*) _vid="_" ;;
+  esac
+  printf '%s/state/view.%s.tsv' "$SEC" "$_vid"
+}
+
+_ax_esc() {  # stdin -> %XX（保留 A-Za-z0-9 . _ -）
+  od -An -v -tx1 | awk '
+    function hv(c) { return index("0123456789abcdef", tolower(c)) - 1 }
+    {
+      for (i = 1; i <= NF; i++) {
+        h = $(i)
+        v = hv(substr(h, 1, 1)) * 16 + hv(substr(h, 2, 1))
+        if ((v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122) || v == 46 || v == 95 || v == 45) printf "%c", v
+        else printf "%%%02X", v
+      }
+    }'
+}
+
+_ax_unesc() {  # %XX 逐字节解码
+  printf '%s' "$1" | awk '
+    function hv(h, i, v, d) {
+      v = 0
+      for (i = 1; i <= 2; i++) {
+        d = index("0123456789ABCDEF", toupper(substr(h, i, 1)))
+        if (d == 0) return -1
+        v = v * 16 + (d - 1)
+      }
+      return v
+    }
+    {
+      s = $0; out = ""; n = length(s)
+      for (i = 1; i <= n; i++) {
+        c = substr(s, i, 1)
+        if (c == "%" && i + 2 <= n) {
+          v = hv(substr(s, i + 1, 2))
+          if (v >= 0) { out = out sprintf("%c", v); i += 2; continue }
+        }
+        out = out c
+      }
+      printf "%s", out
+    }'
+}
+
+_ax_view_set() {  # <ns> <key> <value>
+  _vf=$(_ax_view_file)
+  mkdir -p "$SEC/state" 2>/dev/null
+  _vt="$_vf.tmp.$$"
+  if [ -f "$_vf" ]; then
+    awk -F'\t' -v ns="$1" -v k="$2" '!($1 == ns && $2 == k)' "$_vf" > "$_vt" 2>/dev/null
+  else
+    : > "$_vt"
+  fi
+  _ev=$(printf '%s' "$3" | _ax_esc)
+  printf '%s\t%s\t%s\n' "$1" "$2" "$_ev" >> "$_vt"
+  mv -f "$_vt" "$_vf" 2>/dev/null
+}
+
+_ax_view_lookup() {  # <ns> <key> -> 打印转义值；没命中返回 1
+  _vf=$(_ax_view_file)
+  [ -f "$_vf" ] || return 1
+  _hit=$(awk -F'\t' -v ns="$1" -v k="$2" '$1 == ns && $2 == k { print $3; exit }' "$_vf" 2>/dev/null)
+  [ -n "$_hit" ] || return 1
+  printf '%s' "$_hit"
+  return 0
+}
+
+# ---------- 【v5.6 · B6】从 content 的 --where / --bind 里取 settings 键名 ----------
+# 支持 name='x' / name="x" / name=x / --bind name:s:x
+_ax_key_from_clause() {
+  printf '%s' "$1" | awk '
+    {
+      s = $0; k = ""
+      if (match(s, /name[ \t]*=[ \t]*\047[^\047]*\047/)) {
+        t = substr(s, RSTART, RLENGTH); sub(/^.*=[ \t]*\047/, "", t); sub(/\047$/, "", t); k = t
+      } else if (match(s, /name[ \t]*=[ \t]*"[^"]*"/)) {
+        t = substr(s, RSTART, RLENGTH); sub(/^.*=[ \t]*"/, "", t); sub(/"$/, "", t); k = t
+      } else if (match(s, /name[ \t]*=[ \t]*[^ \t,;)]+/)) {
+        t = substr(s, RSTART, RLENGTH); sub(/^.*=[ \t]*/, "", t); k = t
+      } else if (match(s, /name:[^:]*:/)) {
+        k = substr(s, RSTART + RLENGTH); sub(/[ \t].*$/, "", k)
+      }
+      printf "%s", k
+    }'
+}
+
+# ---------- 【v5.6 · B8】按子命令语义取目标包：$1=服务名，其后是参数 ----------
+#   - 只读子命令白名单（list/query/path/resolve-activity 等）直接放行；
+#   - 目标包只从语义参数取：-n/--component（取斜杠前的包名）、--package / -p 的下一参数、
+#     以及形如包名（带点号）的位置参数；
+#   - `*/*` 只在 component 参数上解析，普通参数里的斜杠不当包名。
+_ax_hit_app() {
+  shift
+  case "$1" in
+    list|list-packages|query|query-activities|path|resolve-activity|list-permission-groups|list-permissions|list-instrumentation) return 1 ;;
+  esac
+  _ax_hit=
+  _want=0
+  for _a in "$@"; do
+    if [ "$_want" = "1" ]; then
+      _want=0
+      _p="${_a%%/*}"
+      if [ -n "$_p" ] && _ax_has "$APPS" "$_p"; then _ax_hit="$_p"; return 0; fi
+      continue
+    fi
+    case "$_a" in
+      -n|--component|--package|-p|--user|--display|--activity|--task|--cmp|--priority) _want=1 ;;
+      -n=*|--component=*|--package=*)
+        _p="${_a#*=}"; _p="${_p%%/*}"
+        if [ -n "$_p" ] && _ax_has "$APPS" "$_p"; then _ax_hit="$_p"; return 0; fi ;;
+      -*) ;;
+      */*) ;;
+      *)
+        case "$_a" in
+          *.*)
+            _p="${_a%%/*}"
+            if [ -n "$_p" ] && _ax_has "$APPS" "$_p"; then _ax_hit="$_p"; return 0; fi ;;
+        esac ;;
+    esac
+  done
+  return 1
+}
+AXSEC_LIB
+  chmod 644 "$BIN/_axsec.sh" 2>/dev/null
+
+  _w cmd <<'AXSEC_CMD'
+#!/system/bin/sh
+# Axter 全局安全设置 · 命令层 cmd 包装器（自动生成，不要手改）
+# 命中策略：不执行真命令、无输出、exit 0（模块以为成功）；未命中：转交下一层。
+# 转发一律用绝对路径，绝不通过 PATH 再调回自己（否则无限递归）。
+. '@SEC@/bin/_axsec.sh'
+
+NEXT=/system/bin/cmd
+if [ -f "$LB/shimmount/enabled" ] && [ -x "$LB/shimmount/bin/cmd" ]; then
+  NEXT="$LB/shimmount/bin/cmd"
+elif [ -f "$LB/enabled" ] && [ -x "$LB/bin/cmd" ]; then
+  NEXT="$LB/bin/cmd"
+fi
+
+# 开关关掉（标记被删）→ 直接透传
+[ -f "$SEC/enabled" ] || exec "$NEXT" "$@"
+
+_ax_read_policy
+
+SUB="$1"
+ACT="$2"
+
+# ---------- settings：模块视图假值（get 回读 / 命中时记假值） ----------
+case "$SUB" in
+settings)
+  # 【v5.6 · B7】解析子命令与位置参数：跳过 --user N / --user=N 等选项
+  #（选项可在子命令前也可在子命令后），再取 ns / key / value。
+  _ax_act="$ACT"; NS=; KEY=; VAL=
+  _ax_pos=0; _ax_skip=0; _ax_act_done=0; _ax_no=0
+  for _a in "$@"; do
+    _ax_no=$((_ax_no + 1))
+    [ "$_ax_no" -eq 1 ] && continue
+    if [ "$_ax_skip" = "1" ]; then _ax_skip=0; continue; fi
+    case "$_a" in
+      --user|--display|--activity|--task|--cmp|--priority) _ax_skip=1; continue ;;
+      --*=*) continue ;;
+      -*) continue ;;
+      get|put|delete|list|reset)
+        if [ "$_ax_act_done" = "0" ] && [ "$_ax_pos" = "0" ]; then _ax_act="$_a"; _ax_act_done=1; continue; fi ;;
+    esac
+    _ax_pos=$((_ax_pos + 1))
+    case "$_ax_pos" in
+      1) NS="$_a" ;;
+      2) KEY="$_a" ;;
+      3) VAL="$_a" ;;
+    esac
+  done
+  case "$_ax_act" in
+  get)
+    if [ -n "$NS" ] && [ -n "$KEY" ]; then
+      _hit=$(_ax_view_lookup "$NS" "$KEY")
+      if [ -n "$_hit" ]; then
+        _v=$(_ax_unesc "$_hit")
+        case "$_v" in
+        __AXM_NULL__|__AXM_EMPTY__) : ;;
+        *) printf '%s\n' "$_v" ;;
+        esac
+        exit 0
+      fi
+    fi
+    ;;
+  put)
+    if [ -n "$NS" ] && [ -n "$KEY" ] && _ax_has "$SETKEYS" "$NS:$KEY"; then
+      _v="$VAL"
+      [ -z "$_v" ] && _v="__AXM_EMPTY__"
+      _ax_view_set "$NS" "$KEY" "$_v"
+      _ax_block settings "$NS:$KEY put"
+    fi
+    ;;
+  delete|reset)
+    if [ -n "$NS" ] && [ -n "$KEY" ] && _ax_has "$SETKEYS" "$NS:$KEY"; then
+      _ax_view_set "$NS" "$KEY" "__AXM_NULL__"
+      _ax_block settings "$NS:$KEY $_ax_act"
+    fi
+    ;;
+  list)
+    if [ -n "$NS" ]; then
+      _vf=$(_ax_view_file)
+      if [ -f "$_vf" ]; then
+        _has=$(awk -F'\t' -v ns="$NS" '$1 == ns { print "y"; exit }' "$_vf" 2>/dev/null)
+        if [ -n "$_has" ]; then
+          _keys=$(awk -F'\t' -v ns="$NS" '$1 == ns { printf "%s ", $2 }' "$_vf" 2>/dev/null)
+          "$NEXT" settings list "$NS" 2>/dev/null | awk -v ks="$_keys" 'BEGIN { n = split(ks, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") skip[a[i]] = 1 } { p = $0; sub(/=.*/, "", p); if (!(p in skip)) print }'
+          _kv=$(awk -F'\t' -v ns="$NS" '$1 == ns && $3 != "__AXM_NULL__" && $3 != "__AXM_EMPTY__" { print $2 "\t" $3 }' "$_vf" 2>/dev/null)
+          if [ -n "$_kv" ]; then
+            printf '%s\n' "$_kv" | while IFS="$(printf '\t')" read -r _k _ev; do
+              [ -n "$_k" ] || continue
+              printf '%s=%s\n' "$_k" "$(_ax_unesc "$_ev")"
+            done
+          fi
+          exit 0
+        fi
+      fi
+    fi
+    ;;
+  esac
+  ;;
+esac
+
+# ---------- 受保护应用：按子命令语义取目标包（B8） ----------
+_ax_app_hit=
+case "$SUB" in
+package|pm|activity|am|appops|role|deviceidle|notification|netpolicy)
+  if _ax_hit_app "$@"; then _ax_app_hit="$_ax_hit"; fi
+  ;;
+esac
+if [ -n "$_ax_app_hit" ]; then
+  _ax_block app "$_ax_app_hit ($SUB $ACT)"
+fi
+
+# ---------- am/activity start 隐式 Intent：解析目标包，命中就拦 ----------
+case "$SUB" in
+activity|am)
+  case "$ACT" in
+  start|start-activity)
+    _act=
+    _prev=
+    for _a in "$@"; do
+      if [ "$_prev" = "-a" ] || [ "$_prev" = "--action" ]; then _act="$_a"; break; fi
+      _prev="$_a"
+    done
+    if [ -n "$_act" ]; then
+      # 【v5.6 · B3】补 DEFAULT category / --user 0，提高解析成功率
+      _res=$("$NEXT" package resolve-activity --brief -a "$_act" -c android.intent.category.DEFAULT --user 0 2>/dev/null | tail -n 1)
+      _rp="${_res%%/*}"
+      if [ -z "$_res" ] || [ "$_rp" = "$_res" ]; then
+        # 解析不到 → 用 query-activities 列出所有可响应的 activity，命中受保护包就拦
+        _qs=$("$NEXT" package query-activities --brief -a "$_act" -c android.intent.category.DEFAULT --user 0 2>/dev/null)
+        for _q in $_qs; do
+          case "$_q" in */*)
+            _p="${_q%%/*}"
+            if _ax_has "$APPS" "$_p"; then _ax_block app "$_p (implicit $_act)"; fi ;;
+          esac
+        done
+        # 【v5.6 · B3】相机 action 黑名单（删掉严格模式后的兜底；有受保护应用时才拦）
+        if [ -n "$APPS" ]; then
+          case "$_act" in
+            android.media.action.STILL_IMAGE_CAMERA|android.media.action.STILL_IMAGE_CAMERA_SECURE|android.media.action.IMAGE_CAPTURE|android.media.action.IMAGE_CAPTURE_SECURE|android.media.action.VIDEO_CAPTURE|android.media.action.VIDEO_CAMERA)
+              _ax_block intent "camera-action:$_act" ;;
+          esac
+        fi
+        _ax_log intent "unresolved:$_act"
+      elif _ax_has "$APPS" "$_rp"; then
+        _ax_block app "$_rp (implicit $_act)"
+      fi
+    fi
+    ;;
+  esac
+  ;;
+esac
+
+exec "$NEXT" "$@"
+AXSEC_CMD
+  chmod 755 "$BIN/cmd" 2>/dev/null
+
+  _w monkey <<'AXSEC_MONKEY'
+#!/system/bin/sh
+# Axter 全局安全设置 · monkey 包装器（受保护应用检查；转发用绝对路径）
+. '@SEC@/bin/_axsec.sh'
+[ -f "$SEC/enabled" ] || exec /system/bin/monkey "$@"
+_ax_read_policy
+# 【v5.6 · B8】monkey 只按 `-p <包名>` 取目标包
+_mp=
+_mwant=0
+for _a in "$@"; do
+  if [ "$_mwant" = "1" ]; then _mp="$_a"; _mwant=0; continue; fi
+  case "$_a" in -p|--package) _mwant=1 ;; esac
+done
+if [ -n "$_mp" ] && _ax_has "$APPS" "$_mp"; then
+  _ax_block app "$_mp (monkey)"
+fi
+exec /system/bin/monkey "$@"
+AXSEC_MONKEY
+  chmod 755 "$BIN/monkey" 2>/dev/null
+
+  _w content <<'AXSEC_CONTENT'
+#!/system/bin/sh
+# Axter 全局安全设置 · content 包装器（受保护的 settings 键：写类子命令命中就拦）
+. '@SEC@/bin/_axsec.sh'
+[ -f "$SEC/enabled" ] || exec /system/bin/content "$@"
+_ax_read_policy
+_ax_c_hit=
+case "$1" in
+insert|update|delete)
+  # 【v5.6 · B6】解析 --uri 的 namespace 与 --where/--bind 的 name='...' 取 key，用 ns:key 匹配
+  _ax_uri=; _ax_where=; _ax_bind=
+  _cprev=
+  for _a in "$@"; do
+    case "$_a" in
+      --uri=*) _ax_uri="${_a#*=}" ;;
+      --where=*) _ax_where="${_a#*=}" ;;
+      --bind=*) _ax_bind="${_a#*=}" ;;
+      *)
+        case "$_cprev" in
+          --uri) _ax_uri="$_a" ;;
+          --where) _ax_where="$_a" ;;
+          --bind) _ax_bind="$_a" ;;
+        esac ;;
+    esac
+    _cprev="$_a"
+  done
+  _ax_ns=
+  case "$_ax_uri" in
+    content://settings/*) _ax_ns="${_ax_uri#content://settings/}"; _ax_ns="${_ax_ns%%/*}" ;;
+  esac
+  _ax_ck=
+  for _s in "$_ax_where" "$_ax_bind"; do
+    [ -n "$_s" ] || continue
+    _ax_ck=$(_ax_key_from_clause "$_s")
+    [ -n "$_ax_ck" ] && break
+  done
+  if [ -n "$_ax_ns" ] && [ -n "$_ax_ck" ]; then
+    if _ax_has "$SETKEYS" "$_ax_ns:$_ax_ck"; then _ax_c_hit="$_ax_ns:$_ax_ck"; fi
+  else
+    case "$_ax_uri" in
+      ''|content://settings/*) _ax_log parse "content $1 ns=${_ax_ns:-?} key=${_ax_ck:-?}" ;;
+    esac
+  fi
+  ;;
+esac
+if [ -n "$_ax_c_hit" ]; then
+  _ax_block settings "$_ax_c_hit (content)"
+fi
+exec /system/bin/content "$@"
+AXSEC_CONTENT
+  chmod 755 "$BIN/content" 2>/dev/null
+
+  for _n in input screencap screenrecord app_process; do
+    cat > "$BIN/$_n.tpl" <<'AXSEC_FWD'
+#!/system/bin/sh
+# Axter 全局安全设置 · @NAME@ 包装器（占位：当前只透传到系统绝对路径）
+[ -f '@SEC@/enabled' ] || exec /system/bin/@NAME@ "$@"
+exec /system/bin/@NAME@ "$@"
+AXSEC_FWD
+    sed -e "s|@NAME@|$_n|g" -e "s|@SEC@|$BASE|g" "$BIN/$_n.tpl" > "$BIN/$_n" || { rm -f "$BIN/$_n.tpl"; return 1; }
+    rm -f "$BIN/$_n.tpl"
+    chmod 755 "$BIN/$_n" 2>/dev/null
+  done
+
+  return 0
+}
+
+# ---------------------------------------------------------------- 分发
+case "$1" in
+  init)         cmd_init ;;
+  on)           cmd_on ;;
+  off)          cmd_off ;;
+  status)       cmd_status ;;
+  policy-show)  cmd_policy_show ;;
+  policy-write) cmd_policy_write ;;
+  bin)          _gen_bin && echo "bin ok" ;;
+  log)          cmd_log "${2:-100}" ;;
+  log-clear)    : > "$LOG" 2>/dev/null; echo "ok" ;;
+  view-show)    cat "$STATE"/view.*.tsv "$STATE/view.tsv" 2>/dev/null; exit 0 ;;
+  view-clear)   rm -f "$STATE"/view.*.tsv "$STATE/view.tsv" 2>/dev/null; echo "ok" ;;
+  setting-values) cmd_setting_values ;;
+  version)      echo "$VER" ;;
+  *)
+    echo "usage: security.sh init|on|off|status|policy-show|policy-write|bin|log [n]|log-clear|view-show|view-clear|setting-values|version" >&2
+    exit 1
+    ;;
+esac

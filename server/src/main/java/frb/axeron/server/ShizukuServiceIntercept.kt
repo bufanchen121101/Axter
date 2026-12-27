@@ -8,6 +8,7 @@ import android.os.Parcel
 import android.os.Parcelable
 import frb.axeron.server.api.ShizukuIntercept
 import frb.axeron.server.util.Logger
+import frb.axeron.server.util.OsUtils
 import frb.axeron.server.util.UserHandleCompat
 import frb.axeron.shared.AxeronApiConstant
 import frb.axeron.shared.AxeronApiConstant.server.TYPE_ENV
@@ -28,14 +29,20 @@ class ShizukuServiceIntercept(val shizukuIntercept: ShizukuIntercept) : IShizuku
     }
 
     override fun getVersion(): Int {
+        // 【v1.6.5】二级 Binder 方法同样过统一强制点（NEGOTIATION 里的自检类未授权也放行）。
+        shizukuIntercept.enforceShellApi("getVersion")
         return 13
     }
 
     override fun getUid(): Int {
-        return shizukuIntercept.getServerInfo().uid
+        shizukuIntercept.enforceShellApi("getUid")
+        // 【v1.6.5】直接取本进程自身身份，避免再绕一次 getServerInfo 的强制点（协商链路不能被连带拒绝）。
+        return OsUtils.getUid()
     }
 
     override fun checkPermission(permission: String?): Int {
+        // 【v1.6.5】二级 Binder 方法同样过统一强制点。
+        shizukuIntercept.enforceShellApi("checkPermission")
         return shizukuIntercept.checkPermission(permission)
     }
 
@@ -44,21 +51,33 @@ class ShizukuServiceIntercept(val shizukuIntercept: ShizukuIntercept) : IShizuku
         env: Array<out String?>?,
         dir: String?
     ): IRemoteProcess {
-        return shizukuIntercept.newProcess(cmd, env ?: shizukuIntercept.getEnvironment(TYPE_ENV).env, dir)
+        // 禁 `shell:newProcess` = 该软件完全不能执行 shell 命令。
+        shizukuIntercept.enforceShellApi("newProcess")
+        // 【v1.6.6】取默认环境属于内部实现，不能再走带权限判定的 getEnvironment；
+        // 否则用户只禁 shell:getEnvironment 时，允许的 newProcess 也会被误拒。
+        return shizukuIntercept.newProcess(
+            cmd,
+            env ?: shizukuIntercept.getEnvironmentInternal(TYPE_ENV).env,
+            dir
+        )
     }
 
     override fun getSELinuxContext(): String {
-        return shizukuIntercept.getServerInfo().selinuxContext
+        shizukuIntercept.enforceShellApi("getSELinuxContext")
+        // 同上：直接读本进程身份，避免二次强制。
+        return OsUtils.getSELinuxContext()
     }
 
     override fun getSystemProperty(
         name: String?,
         defaultValue: String?
     ): String {
+        shizukuIntercept.enforceShellApi("getSystemProperty")
         return shizukuIntercept.getSystemProperty(name, defaultValue)
     }
 
     override fun setSystemProperty(name: String?, value: String?) {
+        shizukuIntercept.enforceShellApi("setSystemProperty")
         shizukuIntercept.setSystemProperty(name, value)
     }
 
@@ -66,6 +85,7 @@ class ShizukuServiceIntercept(val shizukuIntercept: ShizukuIntercept) : IShizuku
         conn: IShizukuServiceConnection?,
         args: Bundle?
     ): Int {
+        shizukuIntercept.enforceShellApi("addUserService")
         return shizukuIntercept.addUserService(conn, args)
     }
 
@@ -73,18 +93,23 @@ class ShizukuServiceIntercept(val shizukuIntercept: ShizukuIntercept) : IShizuku
         conn: IShizukuServiceConnection?,
         args: Bundle?
     ): Int {
+        shizukuIntercept.enforceShellApi("removeUserService")
         return shizukuIntercept.removeUserService(conn, args)
     }
 
     override fun requestPermission(requestCode: Int) {
+        // 协商类（NEGOTIATION）：未授权也放行，只受显式禁止约束。
+        shizukuIntercept.enforceShellApi("requestPermission")
         return shizukuIntercept.requestPermission(requestCode)
     }
 
     override fun checkSelfPermission(): Boolean {
+        shizukuIntercept.enforceShellApi("checkSelfPermission")
         return shizukuIntercept.checkSelfPermission()
     }
 
     override fun shouldShowRequestPermissionRationale(): Boolean {
+        shizukuIntercept.enforceShellApi("shouldShowRequestPermissionRationale")
         return shizukuIntercept.shouldShowRequestPermissionRationale()
     }
 
@@ -92,10 +117,13 @@ class ShizukuServiceIntercept(val shizukuIntercept: ShizukuIntercept) : IShizuku
         application: IShizukuApplication?,
         args: Bundle?
     ) {
+        shizukuIntercept.enforceShellApi("attachApplication")
         shizukuIntercept.attachApplication(application, args)
     }
 
     override fun exit() {
+        // 仅管理器可调用（会关掉 shizuku 兼容服务并强杀单包进程）。
+        shizukuIntercept.enforceManagerApi("exit")
         val callingUid = getCallingUid()
         val userId = UserHandleCompat.getUserId(callingUid)
         LOGGER.i("exit: CallingUid:%s, UserId:%s", callingUid, userId)
@@ -108,14 +136,18 @@ class ShizukuServiceIntercept(val shizukuIntercept: ShizukuIntercept) : IShizuku
     }
 
     override fun attachUserService(binder: IBinder?, options: Bundle) {
+        // 仅管理器可调用（MANAGER_ONLY）。
+        shizukuIntercept.enforceManagerApi("attachUserService")
         shizukuIntercept.attachUserService(binder, options)
     }
 
     override fun dispatchPackageChanged(intent: Intent?) {
+        shizukuIntercept.enforceManagerApi("dispatchPackageChanged")
         shizukuIntercept.dispatchPackageChanged(intent)
     }
 
     override fun isHidden(uid: Int): Boolean {
+        shizukuIntercept.enforceManagerApi("isHidden")
         return false
     }
 
@@ -125,14 +157,17 @@ class ShizukuServiceIntercept(val shizukuIntercept: ShizukuIntercept) : IShizuku
         requestCode: Int,
         data: Bundle?
     ) {
+        shizukuIntercept.enforceManagerApi("dispatchPermissionConfirmationResult")
         shizukuIntercept.dispatchPermissionConfirmationResult(requestUid, requestPid, requestCode, data)
     }
 
     override fun getFlagsForUid(uid: Int, mask: Int): Int {
+        shizukuIntercept.enforceManagerApi("getFlagsForUid")
         return shizukuIntercept.getFlagsForUid(uid, mask)
     }
 
     override fun updateFlagsForUid(uid: Int, mask: Int, value: Int) {
+        shizukuIntercept.enforceManagerApi("updateFlagsForUid")
         shizukuIntercept.updateFlagsForUid(uid, mask, value)
     }
 

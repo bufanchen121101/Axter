@@ -50,6 +50,7 @@ import frb.axeron.manager.AxeronApplication.Companion.axeronApp
 import frb.axeron.manager.R
 import frb.axeron.manager.ai.RestoreScriptPreviewActivity
 import frb.axeron.manager.ai.UninstallRollback
+import frb.axeron.manager.features.WorkModePark
 import frb.axeron.manager.features.linkmount.LinkMount
 import frb.axeron.manager.features.shimmount.ShimMount
 import frb.axeron.manager.ui.component.ConfirmResult
@@ -328,13 +329,22 @@ fun PluginList(
         // 关闭时行为与原来完全一致（只清 remove 标记）。
         // ShimMount 与 LinkMount 互斥，两者都开启的情况不会出现；这里只做分流。
         val outcome = loadingDialog.withLoading {
-            if (ShimMount.isSupported() && ShimMount.isEnabled(context)) {
-                // ShimMount 与 LinkMount 的 Outcome 是两个类型，这里统一成 LinkMount.Outcome，
-                // 后面只用到 ok / message 两个字段。
-                val o = ShimMount.restore(context, plugin)
-                LinkMount.Outcome(o.ok, o.message)
-            } else {
-                LinkMount.restore(context, plugin)
+            when {
+                ShimMount.isSupported() && ShimMount.isEnabled(context) -> {
+                    // ShimMount 与 LinkMount 的 Outcome 是两个类型，这里统一成 LinkMount.Outcome，
+                    // 后面只用到 ok / message 两个字段。
+                    val o = ShimMount.restore(context, plugin)
+                    LinkMount.Outcome(o.ok, o.message)
+                }
+                LinkMount.isSupported() && LinkMount.isEnabled(context) -> {
+                    LinkMount.restore(context, plugin)
+                }
+                else -> {
+                    // 【v6.1】其它身份（root / root-shell / 无挂载层）：恢复 = 重新安装
+                    // （清 remove 标记 → 重新启用 → ignite）。
+                    val ok = WorkModePark.reinstallAfterPark(context, plugin)
+                    LinkMount.Outcome(ok, null)
+                }
             }
         }
         if (outcome.ok) {

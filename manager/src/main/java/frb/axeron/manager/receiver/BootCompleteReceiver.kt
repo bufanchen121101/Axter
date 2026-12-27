@@ -101,6 +101,7 @@ class BootCompleteReceiver : BroadcastReceiver() {
             !Axeron.pingBinder()
         ) {
             Log.d(TAG, "start BootStartService (independent boot-start switch)")
+            recordBootStart()
             BootStartService.start(context)
             return
         }
@@ -128,6 +129,7 @@ class BootCompleteReceiver : BroadcastReceiver() {
             // startDeviceOwner()：那条路假定 adbd 监听固定端口 5555，而无线调试
             // 打开后 adbd 实际监听的是随机 TLS 端口，所以必然探测失败。
             Log.d(TAG, "start BootStartService (wireless prewarm)")
+            recordBootStart()
             BootStartService.start(context)
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
             context.checkSelfPermission(WRITE_SECURE_SETTINGS) == PackageManager.PERMISSION_GRANTED &&
@@ -161,6 +163,16 @@ class BootCompleteReceiver : BroadcastReceiver() {
     }.getOrDefault(false)
 
     /**
+     * 【v5.4】记录「本次开机触发了 BootStartService」，供设置页显示上次自启动时间/结果。
+     * 之后由 [BootStartService] 的 onSuccess / onFailure 写回最终结果。
+     */
+    private fun recordBootStart() {
+        runCatching {
+            AxeronSettings.setLastBootInfo(System.currentTimeMillis(), "starting")
+        }.onFailure { Log.w(TAG, "recordBootStart failed", it) }
+    }
+
+    /**
      * 【v1.9.1 重写】以 root 身份拉起 Axeron 服务（开机自启动）。
      *
      * 旧实现的两个致命问题：
@@ -174,41 +186,16 @@ class BootCompleteReceiver : BroadcastReceiver() {
     private fun startRoot(pending: PendingResult) {
         Thread {
             var ok = false
+            // 【1.6.0】开机自启的 server 也必须以 `su -M -c`（全局 mount namespace）拉起，
+            // 与激活页的 startRoot() 同一条链路（内部按需 fallback nsenter）。
             for (attempt in 1..3) {
-                ok = runCatching {
-                    val shell = Shell.getShell()
-                    if (!shell.isRoot) {
-                        Shell.getCachedShell()?.close()
-                        return@runCatching false
-                    }
-                    val result = Shell.cmd(Starter.internalCommand).exec()
-                    if (!result.isSuccess) {
-                        Shell.getCachedShell()?.close()
-                    }
-                    result.isSuccess
-                }.getOrDefault(false)
+                ok = frb.axeron.manager.util.RootLauncher.run(
+                    Starter.internalCommand,
+                    mountNs = true
+                )
                 Log.d(TAG, "startRoot attempt $attempt -> $ok")
                 if (ok) break
                 if (attempt < 3) Thread.sleep(2000)
-            }
-
-            // 兜底：libsu 未初始化 / su 管理器响应慢时，直接走 su 二进制。
-            // 注意 `su -c` 后面必须是**一个**参数（整条命令），ProcessBuilder 的多参
-            // 形式正好满足；退出码 0 且进程正常结束即视为成功。
-            if (!ok) {
-                ok = runCatching {
-                    val p = ProcessBuilder("su", "-c", Starter.internalCommand)
-                        .redirectErrorStream(true)
-                        .start()
-                    val finished = p.waitFor(30, java.util.concurrent.TimeUnit.SECONDS)
-                    if (!finished) {
-                        p.destroyForcibly()
-                        false
-                    } else {
-                        p.exitValue() == 0
-                    }
-                }.getOrDefault(false)
-                Log.d(TAG, "startRoot su -c fallback -> $ok")
             }
 
             if (ok) {

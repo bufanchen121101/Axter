@@ -510,6 +510,45 @@ public class Axeron {
         }
     }
 
+    /**
+     * 【v1.6.4 · Shell API 授权管理】写入某个 uid 的 shell 策略（JSON）。
+     *
+     * 只有管理器（本应用自身）有权限调用；服务端会把它落到配置里并立即生效。
+     */
+    @RestrictTo(LIBRARY_GROUP_PREFIX)
+    public static void setShellClientPolicy(@Nullable String json) {
+        try {
+            requireService().setShellClientPolicy(json);
+        } catch (RemoteException | IllegalStateException e) {
+            Log.e(TAG, "setShellClientPolicy", e);
+        }
+    }
+
+    /** 【v1.6.4】读取某个 uid 的 shell 策略（JSON）；没有策略返回 null。 */
+    @RestrictTo(LIBRARY_GROUP_PREFIX)
+    @Nullable
+    public static String getShellClientPolicy(int uid) {
+        try {
+            return requireService().getShellClientPolicy(uid);
+        } catch (RemoteException | IllegalStateException e) {
+            Log.e(TAG, "getShellClientPolicy", e);
+            return null;
+        }
+    }
+
+    /** 【v1.6.4】读取全部 uid 的 shell 策略（JSON 数组字符串）。 */
+    @RestrictTo(LIBRARY_GROUP_PREFIX)
+    @NonNull
+    public static String getShellClientPolicies() {
+        try {
+            String json = requireService().getShellClientPolicies();
+            return json != null ? json : "[]";
+        } catch (RemoteException | IllegalStateException e) {
+            Log.e(TAG, "getShellClientPolicies", e);
+            return "[]";
+        }
+    }
+
     public interface OnRequestPermissionResultListener {
         void onRequestPermissionResult(int requestCode, int grantResult);
     }

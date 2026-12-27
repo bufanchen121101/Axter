@@ -44,7 +44,8 @@ object DpmBridge {
             return
         }
 
-        val (code, output) = DeviceOwnerPrivilege.execute(context, args.toList())
+        // 【v1.6.0 · DO API 授权】app_process 桥同样是外部入口：先过守卫再执行
+        val (code, output) = DoApiInvoker.invokeLegacy(context, args.toList())
         if (output.isNotEmpty()) {
             println(output)
         }

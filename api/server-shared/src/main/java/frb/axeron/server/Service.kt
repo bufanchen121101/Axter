@@ -11,6 +11,8 @@ import android.os.SystemProperties
 import android.system.Os
 import frb.axeron.server.api.FileServiceHolder
 import frb.axeron.server.api.ShizukuIntercept
+import frb.axeron.server.shellapi.ShellApiCatalog
+import frb.axeron.server.shellapi.ShellPolicyEnforcer
 import frb.axeron.server.util.Logger
 import frb.axeron.server.util.OsUtils
 import frb.axeron.server.util.UserHandleCompat
@@ -77,6 +79,16 @@ abstract class Service<UserServiceMgr : UserServiceManager,
                 this@Service.enforceCallingPermission(func)
             }
         }
+        // 【v1.6.5】目录自检：AIDL 新增方法若既不在客户端目录也不在 MANAGER_ONLY，
+        // 启动就在这里暴露（有策略时目录外 API 会被 fail-closed 拒绝）。
+        runCatching {
+            val missing = ShellApiCatalog.missingFromCatalog()
+            if (missing.isNotEmpty()) {
+                LOGGER.w("ShellApiCatalog missing entries: $missing")
+            } else {
+                LOGGER.i("ShellApiCatalog complete: " + ShellApiCatalog.CLIENT_APIS.size + " apis")
+            }
+        }
     }
 
     abstract fun checkCallerManagerPermission(
@@ -96,13 +108,23 @@ abstract class Service<UserServiceMgr : UserServiceManager,
         if (checkCallerManagerPermission(func, callingUid, callingPid)) {
             return
         }
-
         val msg = ("Permission Denial: " + func + " from pid="
                 + getCallingPid()
                 + " is not manager ")
         LOGGER.w(msg)
         throw SecurityException(msg)
     }
+
+    /** 【v1.6.5】二级 Binder（IShizukuService）的统一强制点：与一级网关共用同一套判定。 */
+    override fun enforceShellApi(func: String) {
+        enforceCallingPermission(func)
+    }
+
+    /** 【v1.6.5】仅管理器可调用的二级方法（exit / attachUserService / getFlagsForUid …）。 */
+    override fun enforceManagerApi(func: String) {
+        enforceManagerPermission(func)
+    }
+
 
     abstract fun checkCallerPermission(
         func: String?,
@@ -116,31 +138,25 @@ abstract class Service<UserServiceMgr : UserServiceManager,
         val callingUid = getCallingUid()
         val callingPid = getCallingPid()
 
-        if (callingUid == OsUtils.getUid()) {
+        // ① 服务自身（同一 uid；由 server 派生的模块进程也是这个 uid）直接放行。
+        //    【v1.6.5】不再对 uid 0 / 2000 无条件放行 —— 那样 shell(2000) 路径会绕开统一策略。
+        if (callingUid == OsUtils.getUid() || callingPid == OsUtils.getPid()) {
             return
         }
 
         val clientRecord: ClientRecord? = clientManager.findClient(callingUid, callingPid)
 
+        // ② 管理器（含 Shizuku 管理器）直通：它要读 / 推策略、做授权管理。
         if (checkCallerPermission(func, callingUid, callingPid, clientRecord)) {
             return
         }
 
-        if (clientRecord == null) {
-            val msg = ("Permission Denial: " + func + " from pid="
-                    + getCallingPid()
-                    + " is not an attached client")
-            LOGGER.w(msg)
-            throw SecurityException(msg)
-        }
-
-        if (!clientRecord.allowed) {
-            val msg = ("Permission Denial: " + func + " from pid="
-                    + getCallingPid()
-                    + " requires permission")
-            LOGGER.w(msg)
-            throw SecurityException(msg)
-        }
+        // ③ 【v1.6.4 · 统一强制点】其余调用方一律按该 uid 的策略判定：
+        //    显式禁止（精确 / 通配）→ 拒绝；
+        //    授权协商 / 自检类（ShellApiCatalog.NEGOTIATION）→ 放行；
+        //    未授权（无策略 / granted=false）→ 拒绝；
+        //    目录外 API 且该 uid 配置过名单 → fail-closed 拒绝。
+        ShellPolicyEnforcer.enforce(func, configManager.findShellPolicy(callingUid))
     }
 
     @Synchronized
@@ -232,6 +248,9 @@ abstract class Service<UserServiceMgr : UserServiceManager,
     }
 
     override fun checkSelfPermission(): Boolean {
+        // 【v1.6.4】协商类 API（见 ShellApiCatalog.NEGOTIATION）：未授权也放行，只受显式禁止约束。
+        enforceCallingPermission("checkSelfPermission")
+
         val callingUid = getCallingUid()
         val callingPid = getCallingPid()
 
@@ -251,6 +270,9 @@ abstract class Service<UserServiceMgr : UserServiceManager,
     }
 
     override fun requestPermission(requestCode: Int) {
+        // 【v1.6.4】协商类 API：未授权也必须能走申请流程。
+        enforceCallingPermission("requestPermission")
+
         val callingUid = getCallingUid()
         val callingPid = getCallingPid()
         val userId = UserHandleCompat.getUserId(callingUid)
@@ -294,6 +316,9 @@ abstract class Service<UserServiceMgr : UserServiceManager,
 
     //if true they need to request permission manually
     override fun shouldShowRequestPermissionRationale(): Boolean {
+        // 【v1.6.4】协商类 API：未授权也放行。
+        enforceCallingPermission("shouldShowRequestPermissionRationale")
+
         LOGGER.i(
             "shouldShowRequestPermissionRationale: uid=%d, pid=%d",
             getCallingUid(),
@@ -320,11 +345,18 @@ abstract class Service<UserServiceMgr : UserServiceManager,
     private var firstInitFlag = true
 
     override fun getFileService(): IFileService? {
-        return FileServiceHolder()
+        // 【v1.6.4】补齐缺口：文件服务是二级 Binder，整条按 `shell:getFileService` 授权。
+        enforceCallingPermission("getFileService")
+
+        // 【v1.6.5】二级 Binder 逐次校验：每次事务前都再过一遍 `shell:getFileService`。
+        return FileServiceHolder(Runnable { enforceCallingPermission("getFileService") })
     }
 
     @Throws(RemoteException::class)
     override fun getPackages(flags: Int): ParcelableListSlice<PackageInfo?>? {
+        // 【v1.6.4】补齐缺口：原先无 guard，任何调用方都能直接列全部包。
+        enforceCallingPermission("getPackages")
+
         val list = PackageManagerApis.getInstalledPackagesNoThrow(flags.toLong(), 0)
         LOGGER.i(TAG, "getPackages: " + list.size)
         return ParcelableListSlice<PackageInfo?>(list)
@@ -332,6 +364,9 @@ abstract class Service<UserServiceMgr : UserServiceManager,
 
     @Throws(RemoteException::class)
     override fun getPlugins(): ParcelableListSlice<PluginInfo?>? {
+        // 【v1.6.4】补齐缺口。
+        enforceCallingPermission("getPlugins")
+
         val pluginsPath =
             PathHelper.getWorkingPath(isRoot, AxeronApiConstant.folder.PARENT_PLUGIN).absolutePath
         val backupPath =
@@ -343,6 +378,9 @@ abstract class Service<UserServiceMgr : UserServiceManager,
 
     @Throws(RemoteException::class)
     override fun getPluginById(id: String): PluginInfo? {
+        // 【v1.6.4】补齐缺口。
+        enforceCallingPermission("getPluginById")
+
         val dir =
             File(
                 PathHelper.getWorkingPath(
@@ -354,6 +392,9 @@ abstract class Service<UserServiceMgr : UserServiceManager,
     }
 
     override fun isFirstInit(markAsFirstInit: Boolean): Boolean {
+        // 【v1.6.4】补齐缺口。
+        enforceCallingPermission("isFirstInit")
+
         val firstInitFlag = this.firstInitFlag
         if (markAsFirstInit) {
             this.firstInitFlag = false

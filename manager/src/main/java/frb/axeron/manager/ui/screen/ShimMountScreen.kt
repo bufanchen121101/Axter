@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -60,6 +61,7 @@ import com.ramcosta.composedestinations.annotation.Destination
 import com.ramcosta.composedestinations.annotation.RootGraph
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import frb.axeron.api.Axeron
+import frb.axeron.manager.features.linkmount.LinkMount
 import frb.axeron.manager.features.shimmount.ShimMount
 import frb.axeron.manager.ui.component.BottomInsetSnackbarHost
 import frb.axeron.manager.ui.component.SettingsItem
@@ -101,6 +103,8 @@ fun ShimMountScreen(navigator: DestinationsNavigator) {
     // 挂载页最上方的 ShimMount 开关：与模块页弹窗里的开关读同一份持久化状态。
     var shimMountOn by remember { mutableStateOf(ShimMount.isEnabled(context)) }
     var shimMountReady by remember { mutableStateOf(ShimMount.isReady(context)) }
+    // 强制恢复确认弹窗（LinkMount 关闭/卸载卡住时的逃生口）
+    var showForceRecover by remember { mutableStateOf(false) }
 
     fun refreshStatus() {
         scope.launch { engineStatus = ShimMount.status(context) }
@@ -198,6 +202,16 @@ fun ShimMountScreen(navigator: DestinationsNavigator) {
                     }
                 )
             }
+
+            // ---------- 强制恢复 LinkMount（关闭/卸载卡住时的逃生口） ----------
+            SettingsItem(
+                iconVector = Icons.Filled.Warning,
+                label = "强制恢复 LinkMount",
+                description = "关闭/卸载卡住时用：尽力还原并清理残留，无法还原的账目会被丢弃",
+                containerColor = MaterialTheme.colorScheme.errorContainer,
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                onClick = { showForceRecover = true }
+            )
 
             // ---------- 0. shell 域限制提示卡（常显） ----------
             ShellSecureSettingsCard()
@@ -302,6 +316,33 @@ fun ShimMountScreen(navigator: DestinationsNavigator) {
                 }
             }
         }
+    }
+
+    // LinkMount 强制恢复确认弹窗
+    if (showForceRecover) {
+        AlertDialog(
+            onDismissRequest = { showForceRecover = false },
+            title = { Text("强制恢复 LinkMount？") },
+            text = {
+                Text(
+                    "将逐模块 unmount（失败行丢弃）、unpack 符号链接、删除 enabled 与 bin、清理账本。\n" +
+                            "之后状态会回到「未开启 LinkMount」。不可恢复的项会列在结果里。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showForceRecover = false
+                    scope.launch {
+                        val outcome = loading.withLoading { LinkMount.forceRecover(context) }
+                        refreshStatus()
+                        outcome.message?.let { snackBarHost.showSnackbar(it) }
+                    }
+                }) { Text("强制恢复") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showForceRecover = false }) { Text("取消") }
+            }
+        )
     }
 
     // 内置架构选择弹窗

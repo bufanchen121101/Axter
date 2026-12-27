@@ -11,6 +11,7 @@
 #include <cerrno>
 #include <string>
 #include <termios.h>
+#include <grp.h>
 #include "misc.h"
 #include "selinux.h"
 #include "cgroup.h"
@@ -181,6 +182,43 @@ static int switch_cgroup() {
 }
 
 int main(int argc, char *argv[]) {
+    // 【v1.6.6】native 降权执行模式：libaxeron.so --exec-uid=<uid> -- <cmd...>
+    // 必须只能由 root 调用；完成后 exec 目标命令，不启动服务。
+    for (int i = 1; i < argc; ++i) {
+        if (strncmp(argv[i], "--exec-uid=", 11) != 0) continue;
+
+        char *end = nullptr;
+        long target = strtol(argv[i] + 11, &end, 10);
+        if (end == argv[i] + 11 || *end != '\0' ||
+            (target != 0 && target != 1000 && target != 2000)) {
+            perrorf("fatal: unsupported exec uid in %s\n", argv[i]);
+            return 126;
+        }
+        if (getuid() != 0) {
+            perrorf("fatal: --exec-uid requires root\n");
+            return 126;
+        }
+
+        int cmdIndex = i + 1;
+        if (cmdIndex < argc && strcmp(argv[cmdIndex], "--") == 0) ++cmdIndex;
+        if (cmdIndex >= argc) {
+            perrorf("fatal: --exec-uid requires a command\n");
+            return 126;
+        }
+
+        // 先切组再切 gid/uid；setres* 同时清掉保存的 uid/gid，避免 exec 后还能切回 root。
+        if (setgroups(0, nullptr) != 0 ||
+            setresgid((gid_t) target, (gid_t) target, (gid_t) target) != 0 ||
+            setresuid((uid_t) target, (uid_t) target, (uid_t) target) != 0) {
+            perrorf("fatal: switch to uid %ld failed: %s\n", target, strerror(errno));
+            return 126;
+        }
+
+        execvp(argv[cmdIndex], &argv[cmdIndex]);
+        perrorf("fatal: exec %s failed: %s\n", argv[cmdIndex], strerror(errno));
+        return 127;
+    }
+
     std::string apk_path;
     for (int i = 0; i < argc; ++i) {
         if (strncmp(argv[i], "--apk=", 6) == 0) {

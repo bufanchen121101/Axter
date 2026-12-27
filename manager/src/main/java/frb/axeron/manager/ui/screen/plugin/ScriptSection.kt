@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ElevatedCard
@@ -72,6 +73,7 @@ import frb.axeron.manager.features.script.ScriptPermission
 import frb.axeron.manager.features.script.ScriptRunner
 import frb.axeron.manager.features.script.ScriptStore
 import frb.axeron.manager.ui.component.AxMenuCheckBox
+import frb.axeron.manager.ui.theme.LocalBaseColorScheme
 import frb.axeron.manager.util.PrivilegeRouter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -277,8 +279,14 @@ private fun ScriptCard(
     var confirmDelete by remember { mutableStateOf(false) }
     // 卡片左下角「⋮」菜单（里面的「激活时运行」用方框勾选样式）
     var menuOpen by remember { mutableStateOf(false) }
+    // 模块卡片保持自定义背景之前的原色，不使用玻璃色板。
+    val baseColorScheme = LocalBaseColorScheme.current ?: MaterialTheme.colorScheme
 
     ElevatedCard(
+        colors = CardDefaults.elevatedCardColors(
+            containerColor = baseColorScheme.surfaceContainerLow,
+            contentColor = baseColorScheme.onSurface,
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(MaterialTheme.shapes.medium)

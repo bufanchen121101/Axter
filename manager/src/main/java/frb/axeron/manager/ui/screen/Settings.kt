@@ -102,6 +102,7 @@ import com.ramcosta.composedestinations.generated.destinations.DiagnosticScreenD
 import com.ramcosta.composedestinations.generated.destinations.FlashScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.RunRecorderScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.RuntimeLogScreenDestination
+import com.ramcosta.composedestinations.generated.destinations.SecurityScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.SettingsEditorScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.ShimMountScreenDestination
 import com.ramcosta.composedestinations.generated.destinations.UsageStatsScreenDestination
@@ -109,6 +110,8 @@ import com.ramcosta.composedestinations.generated.destinations.WhitelistScreenDe
 import com.ramcosta.composedestinations.navigation.DestinationsNavigator
 import frb.axeron.adb.util.AdbEnvironment
 import frb.axeron.api.Axeron
+import frb.axeron.api.core.AxeronSettings
+import frb.axeron.manager.util.AutoStartHelper
 import frb.axeron.manager.R
 import frb.axeron.manager.ui.component.ConfirmResult
 import frb.axeron.manager.ui.component.OwnerTransferSection
@@ -145,8 +148,9 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
     ) { /* 无需处理结果：授权后系统会立即显示已存在的保活通知 */ }
     var showDevDialog by remember { mutableStateOf(false) }
 
-    // 【1.4.3】致谢名单展开状态（点击才展开，默认收起）
+    // 【1.4.3】赞助名单 / 参考项目展开状态（点击才展开，默认收起）
     var showThanks by remember { mutableStateOf(false) }
+    var showReferences by remember { mutableStateOf(false) }
 
     // 锁屏组织名称开关状态（初始值从偏好读取，避免每次重组重置）
     var orgEnabled by remember { mutableStateOf(LockscreenOrganization.isEnabled()) }
@@ -235,98 +239,20 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
             if (openGroup.isEmpty()) {
 
                 // ==================== 一级目录 ====================
-                // 分组入口只保留文字，不带图标；右侧「>」表示点进去是二级页。
-
+                // 【v1.6.6】运行相关设置全部收进「运行设置」二级页；
+                // 原来的 5 组卡片、挂载总卡片、重置 Axter、运行历史都移了进去。
                 SettingsItem(
-                    label = "激活设置",
-                    description = "AX-Permission 拦截、TCP 通信",
-                    trailingArrow = true,
-                    onClick = { openGroup = "激活设置" }
+                    iconVector = Icons.Filled.Tune,
+                    label = "运行设置",
+                    description = "激活、自启、后台、设备所有者、工具与记录、挂载",
+                    onClick = { openGroup = "运行设置" }
                 )
 
                 SettingsItem(
-                    label = "开机自启动",
-                    description = "开机激活、Root / 设备所有者自启",
-                    trailingArrow = true,
-                    onClick = { openGroup = "开机自启动" }
-                )
-
-                SettingsItem(
-                    label = "后台运行",
-                    description = "后台保活、保活通知",
-                    trailingArrow = true,
-                    onClick = { openGroup = "后台运行" }
-                )
-
-                SettingsItem(
-                    label = "设备所有者设置",
-                    description = "锁屏组织名称",
-                    trailingArrow = true,
-                    onClick = { openGroup = "设备所有者设置" }
-                )
-
-                SettingsItem(
-                    label = "工具与记录",
-                    description = "设置编辑器、开发者、运行日志",
-                    trailingArrow = true,
-                    onClick = { openGroup = "工具与记录" }
-                )
-
-                SettingsItem(
+                    iconVector = Icons.Filled.Coffee,
                     label = "致谢",
-                    description = "致谢名单",
-                    trailingArrow = true,
+                    description = "赞助名单",
                     onClick = { openGroup = "致谢" }
-                )
-
-                // 【ShimMount】挂载入口：选择注入库、自动适配、导入 .so、测试映射与恢复。
-                // 二级内容较多（弹窗 + 文件选择 + 逐行测试输出），因此走独立页面而不是 openGroup。
-                SettingsItem(
-                    label = "挂载",
-                    description = "ShimMount：选择注入库、自动适配、导入 .so、测试映射",
-                    trailingArrow = true,
-                    onClick = {
-                        navigator.navigate(ShimMountScreenDestination)
-                    }
-                )
-
-                // 【独立卡 · 第一级】重置 Axter：恢复初始状态并删除所有插件（图标保持原样）
-                AnimatedVisibility(visible = axeronRunning) {
-                    val title = stringResource(R.string.ask_reset_path)
-                    val content = stringResource(R.string.ask_reset_path_desc)
-                    val confirm = stringResource(R.string.reset)
-                    val dismiss = stringResource(R.string.cancel)
-                    SettingsItem(
-                        iconVector = Icons.Filled.FolderDelete,
-                        label = stringResource(R.string.reset_path),
-                        description = stringResource(R.string.reset_path_desc),
-                        onClick = {
-                            scope.launch {
-                                val confirmResult = confirmDialog.awaitConfirm(
-                                    title,
-                                    content = content.format(PathHelper.getWorkingPath(
-                                        Axeron.getAxeronInfo().isRoot(),
-                                        AxeronApiConstant.folder.PARENT
-                                    ).absolutePath),
-                                    confirm = confirm,
-                                    dismiss = dismiss
-                                )
-                                if (confirmResult == ConfirmResult.Confirmed) {
-                                    navigator.navigate(FlashScreenDestination(FlashIt.FlashUninstall))
-                                }
-                            }
-                        }
-                    )
-                }
-
-                // 【独立卡 · 第一级】运行历史：按模块名查看拦截抓取到的指令
-                SettingsItem(
-                    iconVector = Icons.Filled.Article,
-                    label = stringResource(R.string.run_recorder),
-                    description = stringResource(R.string.run_recorder_desc),
-                    onClick = {
-                        navigator.navigate(RunRecorderScreenDestination)
-                    }
                 )
 
                 // 【独立卡 · 第一级】主题设置
@@ -337,17 +263,12 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
                         navigator.navigate(AppearanceScreenDestination)
                     }
                 )
-                // 【v1.5.0 · 需求】一级页不再提供「设置编辑器」入口，
-                // 只保留「工具与记录」二级页里的那一处，避免同一个功能两个入口。
-
 
             } else {
 
                 // ==================== 二级页 ====================
-                when (openGroup) {
-
-                    // ---------- 激活设置 ----------
-                    "激活设置" -> {
+                // 运行设置 = 原 5 组内层设置 + 挂载 / 重置 Axter / 运行历史。
+                if (openGroup == "运行设置" || openGroup == "激活设置") {
                         AnimatedVisibility(visible = axeronRunning) {
                             val lifecycleOwner = rememberLifecycleOwner()
                             DisposableEffect(Unit) {
@@ -480,8 +401,7 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
                         }
                     }
 
-                    // ---------- 开机自启动 ----------
-                    "开机自启动" -> {
+                if (openGroup == "运行设置" || openGroup == "开机自启动") {
                         SettingsItem(
                             iconVector = Icons.Filled.RestartAlt,
                             label = stringResource(R.string.active_on_boot),
@@ -520,6 +440,44 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
                                 settings.setBootStart(it)
                             }
                         )
+                        // 【v5.4】上次开机自启动诊断：时间 + 结果（ok / no_wifi / wifi_not_trusted …）
+                        val lastBootAt = remember { AxeronSettings.getLastBootAt() }
+                        val lastBootResult = remember { AxeronSettings.getLastBootResult() }
+                        if (lastBootAt <= 0L) {
+                            SettingsItem(
+                                iconVector = Icons.Filled.Refresh,
+                                label = stringResource(R.string.boot_start_last_title),
+                                description = stringResource(R.string.boot_start_last_none)
+                            )
+                        } else {
+                            val lastBootTime = remember(lastBootAt) {
+                                java.text.SimpleDateFormat(
+                                    "yyyy-MM-dd HH:mm",
+                                    java.util.Locale.getDefault()
+                                ).format(java.util.Date(lastBootAt))
+                            }
+                            val lastBootResultText = when (lastBootResult) {
+                                "starting" -> stringResource(R.string.boot_start_last_starting)
+                                "ok" -> stringResource(R.string.boot_start_last_ok)
+                                "no_wifi" -> stringResource(R.string.boot_start_last_no_wifi)
+                                "wifi_not_trusted" ->
+                                    stringResource(R.string.boot_start_last_wifi_not_trusted)
+                                else -> stringResource(R.string.boot_start_last_failed)
+                            }
+                            SettingsItem(
+                                iconVector = Icons.Filled.Refresh,
+                                label = stringResource(R.string.boot_start_last_title),
+                                description = "$lastBootTime · $lastBootResultText"
+                            )
+                        }
+                        // 【v5.4】自启动白名单引导：部分 ROM 会拦截开机广播，需要用户手动允许一次。
+                        SettingsItem(
+                            iconVector = Icons.Filled.Notifications,
+                            label = stringResource(R.string.boot_start_autostart_title),
+                            description = stringResource(R.string.boot_start_autostart_desc),
+                            trailingArrow = true,
+                            onClick = { AutoStartHelper.openAutoStartSettings(settingsContext) }
+                        )
 
                         SettingsItem(
                             iconVector = Icons.Filled.Refresh,
@@ -532,8 +490,7 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
                         )
                     }
 
-                    // ---------- 后台运行 ----------
-                    "后台运行" -> {
+                if (openGroup == "运行设置" || openGroup == "后台运行") {
                         SettingsItem(
                             iconVector = Icons.Filled.BugReport,
                             label = stringResource(R.string.keep_alive),
@@ -573,8 +530,7 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
                         )
                     }
 
-                    // ---------- 设备所有者设置 ----------
-                    "设备所有者设置" -> {
+                if (openGroup == "运行设置" || openGroup == "设备所有者设置") {
                         // 锁屏组织名称：自定义「此设备归 XX 所有」中的 XX。
                         // 需设备所有者；仅改名称文案，纯 API、不需要 root，不影响签名。
                         SettingsItem(
@@ -688,8 +644,7 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
                         OwnerTransferSection(activateViewModel)
                     }
 
-                    // ---------- 工具与记录 ----------
-                    "工具与记录" -> {
+                if (openGroup == "运行设置" || openGroup == "工具与记录") {
                         AnimatedVisibility(visible = axeronRunning) {
                             SettingsItem(
                                 iconVector = Icons.Filled.Edit,
@@ -699,7 +654,18 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
                                 }
                             )
                         }
-
+                        // 全局安全设置（v1.6.0）：独立安全层（默认关闭，开关在页面内）
+                        // 【v5.6 · B10】与设置编辑器同口径：未激活（axeronRunning=false）不显示入口。
+                        AnimatedVisibility(visible = axeronRunning) {
+                            SettingsItem(
+                                iconVector = Icons.Filled.Security,
+                                label = "全局安全设置",
+                                description = "受保护应用 / 禁写路径 / 安全设置项",
+                                onClick = {
+                                    navigator.navigate(SecurityScreenDestination)
+                                }
+                            )
+                        }
                         // 开发者
                         SettingsItem(
                             iconVector = Icons.Filled.BugReport,
@@ -720,11 +686,61 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
                         )
                     }
 
-                    // ---------- 致谢 ----------
-                    "致谢" -> {
+                if (openGroup == "运行设置") {
+                    // 原一级页「挂载」总卡片移到这里，进入 ShimMount 页面。
+                    SettingsItem(
+                        iconVector = Icons.Filled.Build,
+                        label = "挂载",
+                        description = "ShimMount：选择注入库、自动适配、导入 .so、测试映射",
+                        onClick = {
+                            navigator.navigate(ShimMountScreenDestination)
+                        }
+                    )
+
+                    // 原一级页「重置 Axter」独立卡移到这里。
+                    AnimatedVisibility(visible = axeronRunning) {
+                        val title = stringResource(R.string.ask_reset_path)
+                        val content = stringResource(R.string.ask_reset_path_desc)
+                        val confirm = stringResource(R.string.reset)
+                        val dismiss = stringResource(R.string.cancel)
+                        SettingsItem(
+                            iconVector = Icons.Filled.FolderDelete,
+                            label = stringResource(R.string.reset_path),
+                            description = stringResource(R.string.reset_path_desc),
+                            onClick = {
+                                scope.launch {
+                                    val confirmResult = confirmDialog.awaitConfirm(
+                                        title,
+                                        content = content.format(PathHelper.getWorkingPath(
+                                            Axeron.getAxeronInfo().isRoot(),
+                                            AxeronApiConstant.folder.PARENT
+                                        ).absolutePath),
+                                        confirm = confirm,
+                                        dismiss = dismiss
+                                    )
+                                    if (confirmResult == ConfirmResult.Confirmed) {
+                                        navigator.navigate(FlashScreenDestination(FlashIt.FlashUninstall))
+                                    }
+                                }
+                            }
+                        )
+                    }
+
+                    // 原一级页「运行历史」独立卡移到这里。
+                    SettingsItem(
+                        iconVector = Icons.Filled.Article,
+                        label = stringResource(R.string.run_recorder),
+                        description = stringResource(R.string.run_recorder_desc),
+                        onClick = {
+                            navigator.navigate(RunRecorderScreenDestination)
+                        }
+                    )
+                }
+
+                if (openGroup == "致谢") {
                         SettingsItem(
                             iconVector = Icons.Filled.Coffee,
-                            label = "致谢名单",
+                            label = "赞助名单",
                             description = if (showThanks) "点击收起" else "点击展开",
                             onClick = { showThanks = !showThanks }
                         )
@@ -740,12 +756,36 @@ fun SettingsScreen(navigator: DestinationsNavigator, viewModelGlobal: ViewModelG
                                 )
                             }
                         }
+                        SettingsItem(
+                            iconVector = Icons.Filled.Build,
+                            label = "参考项目",
+                            description = if (showReferences) {
+                                "点击收起"
+                            } else {
+                                "共 ${ReferenceProjects.ALL.size} 项，点击展开"
+                            },
+                            onClick = { showReferences = !showReferences }
+                        )
+                        AnimatedVisibility(visible = showReferences) {
+                            SettingsItem { _, _ ->
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 28.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    ReferenceProjects.ALL.forEach { item ->
+                                        Text(
+                                            text = "• ${item.name} — ${item.description}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
 
-                    else -> {
-                        // 理论上不会走到这里：openGroup 只由上面六个常量赋值。
-                    }
-                }
             }
         }
     }

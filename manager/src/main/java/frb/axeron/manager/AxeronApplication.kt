@@ -45,6 +45,13 @@ open class AxeronApplication : Engine() {
                 runCatching { HiddenApiBypass.setHiddenApiExemptions("") }
                     .onFailure { android.util.Log.e("AxManager", "HiddenApiBypass failed", it) }
             }
+            // 【v1.6.3 · DO API fail-closed】HiddenApiBypass 生效后再构造
+            // 「事务码 → DPM 方法名」映射（需要反射隐藏类 IDevicePolicyManager$Stub），
+            // 并记录映射是否可信（不可信时转发层按 fail-closed 处理）。
+            runCatching {
+                val ready = frb.axeron.manager.dhizuku.AxManagerDhizukuService.preloadMethodMap()
+                android.util.Log.i("AxManager", "DPM method map ready=$ready")
+            }.onFailure { android.util.Log.e("AxManager", "preloadMethodMap failed", it) }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 runCatching { System.loadLibrary("adb") }
                     .onFailure { android.util.Log.e("AxManager", "loadLibrary(adb) failed", it) }
@@ -146,9 +153,8 @@ open class AxeronApplication : Engine() {
                             .header("Accept-Language", Locale.getDefault().toLanguageTag()).build()
                     )
                 }.build()
+        // 【R1】不再注入 AI 命令分析器：运行 / 启用前拦截分析已移除
 
-        // 注入 AI 命令分析器（方案 A：在 execWithIO/flashPlugin 执行前拦截分析）
-        AxeronPluginService.commandAnalyzer = frb.axeron.manager.ai.AIEngineManager
         // 初始化运行时日志落盘（v1.3.1）：模块安装 / 特权路由 / 环境注入等关键
         // 链路日志，可在「设置 → 运行日志」中查看、复制与导出。
         runCatching { frb.axeron.api.AxeronRuntimeLog.init(context) }
@@ -217,6 +223,56 @@ open class AxeronApplication : Engine() {
             }.start()
         }.onFailure {
             android.util.Log.w("AxManager", "startup ensureBootstrap spawn failed", it)
+        }
+        // 【v6.0 · Bug2】启动同步：挂载层 / 安全层的 prefs（界面状态）↔ 磁盘 marker（注入端唯一判据）
+        // 对齐一次（幂等）：prefs 开着但 marker 缺失 → 补部署 + on；失败把 prefs 回置 false；
+        // prefs 关着但 marker 还在 → off 清残留。只在 adb 模式执行（root 模式不动磁盘）。
+        runCatching {
+            val app = this
+            Thread {
+                try {
+                    kotlinx.coroutines.runBlocking {
+                        frb.axeron.manager.features.ModuleExecEnv.syncOnStartup(app)
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.w("AxManager", "startup mount-layer sync failed", t)
+                }
+            }.start()
+        }.onFailure {
+            android.util.Log.w("AxManager", "startup mount-layer sync spawn failed", it)
+        }
+        // 【v6.1】切换工作模式（ADB / root / root-shell）后的模块停放：
+        // 比对上次记录的工作模式与当前身份，不同 → 把当前身份下的非备份模块标成「待卸载·可恢复」。
+        runCatching {
+            val app = this
+            Thread {
+                try {
+                    kotlinx.coroutines.runBlocking {
+                        frb.axeron.manager.features.WorkModePark.onStartup(app)
+                    }
+                } catch (t: Throwable) {
+                    android.util.Log.w("AxManager", "startup work-mode park failed", t)
+                }
+            }.start()
+        }.onFailure {
+            android.util.Log.w("AxManager", "startup work-mode park spawn failed", it)
+        }
+        // 【v1.6.4 · Shell API 授权管理】绑定到（新的）server 时全量重推 shell 策略：
+        // 覆盖「冷启动 / server 重启 / 切换工作模式后重连」三种时机
+        // （server 侧有自己的配置镜像，Manager 未启动时先按镜像判定）。
+        runCatching {
+            val app = this
+            frb.axeron.api.Axeron.addBinderReceivedListenerSticky {
+                Thread {
+                    try {
+                        frb.axeron.manager.shellapi.ShellPolicyStore.pushAll(app)
+                    } catch (t: Throwable) {
+                        android.util.Log.w("AxManager", "shell policy push failed", t)
+                    }
+                }.start()
+            }
+        }.onFailure {
+            android.util.Log.w("AxManager", "shell policy push listener failed", it)
         }
     }
 }

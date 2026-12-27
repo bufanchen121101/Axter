@@ -23,6 +23,7 @@ import com.google.gson.GsonBuilder
 import com.google.gson.ToNumberPolicy
 import frb.axeron.api.Axeron
 import frb.axeron.api.AxeronPluginService
+import frb.axeron.manager.features.ModuleExecEnv
 import frb.axeron.server.util.flattenOneLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -44,12 +45,24 @@ class KsuWebInterface(
     val pluginBin: String
         get() = "${modDir.absolutePath}/system/bin"
 
+    /**
+     * 【v5.9】统一模块运行环境前缀（挂载层 → 安全层），
+     * modDir.name 即模块 dirId。开关都没开 / root 模式时返回空串。
+     */
+    private suspend fun moduleEnvPrefix(): String =
+        runCatching { ModuleExecEnv.prefix(context, modDir.name) }.getOrDefault("")
+
     @JavascriptInterface
     fun exec(cmd: String): String {
         return runCatching {
             runBlocking(Dispatchers.IO) {
+                // 【v6.0 · Bug2】moduleEnvPrefix 改为 suspend（要借 shell 通道读 marker / 关键文件），
+                // 调用点移进 runBlocking。
+                val prefix = moduleEnvPrefix()
                 val result = AxeronPluginService.execWithIO(
-                    cmd = cmd,
+                    // 【v5.9】1 参 exec 仍不加模块 system/bin（保持原语义），只加统一运行环境前缀；
+                    // execWithIO 外层是 sh -c "…"，整体要转义。
+                    cmd = ModuleExecEnv.forExecWithIO(prefix + cmd),
                     useBusybox = false,
                     hideStderr = false,
                     // 【v1.5.6 修复】模块 WebUI 里点按钮下发的命令，不再走 AI 拦截分析。
@@ -80,7 +93,9 @@ class KsuWebInterface(
             sb.append("cd ${cwd};")
         }
 
-        sb.append($$"export PATH=$$pluginBin:$PATH;")
+        // 【v6.0 · Bug4】模块 system/bin 后置：安全 bin 与挂载 bin 保持在最前，
+        // 模块自带的 settings/cmd 不能盖掉安全层包装器（与安装期 functions.sh 顺序一致）。
+        sb.append($$"export PATH=$PATH:$$pluginBin;")
         opts.optJSONObject("env")?.let { env ->
             env.keys().forEach { key ->
                 sb.append("export ${key}=${env.getString(key)};")
@@ -96,6 +111,9 @@ class KsuWebInterface(
     ) {
         runBlocking(Dispatchers.IO) {
             val finalCommand = buildString {
+                // 【v5.9】统一模块运行环境前缀在最前；模块自己的 processOptions 接在后面
+                // （模块网页的 options.env 仍可覆盖同名前缀变量，与现在一致）。
+                append(moduleEnvPrefix())
                 processOptions(this, options)
                 append(cmd)
             }
@@ -104,7 +122,8 @@ class KsuWebInterface(
 //            finalCommand.append(cmd)
 
             val result = AxeronPluginService.execWithIO(
-                cmd = finalCommand,
+                // 【v5.9】execWithIO 外层是 sh -c "…"，整体要转义（$PATH / $? / 反引号等）。
+                cmd = ModuleExecEnv.forExecWithIO(finalCommand),
                 useBusybox = false,
                 hideStderr = false,
                 // 【v1.5.6 修复】WebUI 按钮命令不进入 AI 拦截分析（避免弹出上一次运行的拦截界面）
@@ -127,6 +146,8 @@ class KsuWebInterface(
     fun spawn(command: String, args: String, options: String?, callbackFunc: String) {
         runBlocking(Dispatchers.IO) {
             val finalCommand = buildString {
+                // 【v5.9】统一模块运行环境前缀在最前（同 exec 3 参口径）。
+                append(moduleEnvPrefix())
                 processOptions(this, options)
 
                 if (!TextUtils.isEmpty(args)) {
@@ -168,7 +189,8 @@ class KsuWebInterface(
             }
 
             val future = AxeronPluginService.execWithIOFuture(
-                cmd = finalCommand,
+                // 【v5.9】外层同样是 sh -c "…"，整体要转义。
+                cmd = ModuleExecEnv.forExecWithIO(finalCommand.toString()),
                 onStdout = { emitData("stdout", it) },
                 onStderr = { emitData("stderr", it) },
                 useBusybox = false,

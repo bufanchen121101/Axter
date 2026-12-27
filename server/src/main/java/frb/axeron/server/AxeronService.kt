@@ -32,6 +32,10 @@ import frb.axeron.server.ServerConstants.MANAGER_APPLICATION_ID
 import frb.axeron.server.ServerConstants.PERMISSION
 import frb.axeron.server.ServerConstants.SHIZUKU_MANAGER_APPLICATION_ID
 import frb.axeron.server.api.RemoteProcessHolder
+import frb.axeron.server.shell.ShellProcessLauncher
+import frb.axeron.server.shellapi.ShellApiCatalog
+import frb.axeron.server.shellapi.ShellClientPolicy
+import frb.axeron.server.shellapi.ShellCommandPolicy
 import frb.axeron.server.util.HandlerUtil
 import frb.axeron.server.util.IContentProviderCompat
 import frb.axeron.server.util.OsUtils
@@ -109,6 +113,18 @@ open class AxeronService :
         fun getManagerApplicationInfo(): ApplicationInfo? {
             return PackageManagerApis.getApplicationInfoNoThrow(MANAGER_APPLICATION_ID, 0, 0)
         }
+
+        /**
+         * 【v1.6.6】native starter 的路径（所有 uid 都用它做 setuid 后再 exec）。
+         * 它就是随包放在 nativeLibraryDir 的 libaxeron.so；找不到时调用方回退到 su。
+         */
+        @JvmStatic
+        fun shellExecHelperPath(): String? = runCatching {
+            val info = getManagerApplicationInfo() ?: return@runCatching null
+            val dir = info.nativeLibraryDir ?: return@runCatching null
+            val file = File(dir, "libaxeron.so")
+            if (file.isFile) file.absolutePath else null
+        }.getOrNull()
 
         private fun getShizukuManagerApplicationInfo(): ApplicationInfo? {
             return PackageManagerApis.getApplicationInfoNoThrow(
@@ -450,7 +466,9 @@ open class AxeronService :
         if (checkCaller(callingUid)) {
             return true
         }
-        return clientRecord == null
+        // 【v1.6.4 · Shell API 授权管理】不再对「未 attach 的调用方」默认放行：
+        // 授权判定统一交给 Service.enforceCallingPermission → ShellPolicyEnforcer。
+        return false
     }
 
     private val starting: Long = SystemClock.elapsedRealtime()
@@ -475,6 +493,15 @@ open class AxeronService :
         waitSystemService(Context.POWER_SERVICE)
 
         getManagerApplicationInfo() ?: exitProcess(ServerConstants.MANAGER_APP_NOT_FOUND)
+
+        // 【v1.6.4 · Shell API 授权管理】目录完整性自检：
+        // 新增 AIDL 方法却忘了加进 ShellApiCatalog 时，启动日志里直接暴露出来。
+        runCatching {
+            val missing = ShellApiCatalog.missingFromCatalog()
+            if (missing.isNotEmpty()) {
+                LOGGER.w("shell api catalog missing: %s", missing.toString())
+            }
+        }.onFailure { LOGGER.w("shell api catalog check failed: %s", it.toString()) }
 
         if (axCompanion.exists()) {
             shizuku = ShizukuServiceIntercept(this)
@@ -513,6 +540,7 @@ open class AxeronService :
     }
 
     override fun enableShizukuService(enable: Boolean) {
+        enforceCallingPermission("enableShizukuService")
         if (enable) {
             if (axCompanion.createNewFile()) {
                 LOGGER.i("AX-Scope")
@@ -558,6 +586,15 @@ open class AxeronService :
 
 
     override fun getEnvironment(envType: Int): Environment {
+        enforceCallingPermission("getEnvironment")
+        return getEnvironmentInternal(envType)
+    }
+
+    /**
+     * 【v1.6.6】不做权限判定的内部取环境。
+     * 仅服务端自己调用（setNewEnvironment 内部、Shizuku newProcess 补默认环境）。
+     */
+    override fun getEnvironmentInternal(envType: Int): Environment {
         return when (envType) {
             TYPE_ENV -> getMergedEnvironment()
             TYPE_NEW_ENV -> getNewEnvironment()
@@ -566,12 +603,13 @@ open class AxeronService :
     }
 
     override fun setNewEnvironment(env: Environment) {
+        enforceCallingPermission("setNewEnvironment")
         environmentManager.replaceAllBlocking(HashMap(env.envMap)) // manager needs mutability
         // invalidate cached refs deterministically
         cachedMergedEnv = null
         cachedNewEnv = null
         userServiceManager.environment =
-            getEnvironment(TYPE_ENV)?.getEnv()
+            getEnvironmentInternal(TYPE_ENV)?.getEnv()
     }
 
     fun checkRuntime(): Boolean {
@@ -580,6 +618,7 @@ open class AxeronService :
 
     @Throws(RemoteException::class)
     override fun getShizukuService(): IShizukuService? {
+        enforceCallingPermission("getShizukuService")
         return shizuku
     }
 
@@ -622,9 +661,33 @@ open class AxeronService :
             cmd.contentToString()
         )
 
+        // 【v1.6.6】内部调用（管理器 / 服务自身）不套客户端策略，执行 UID 保持服务自身；
+        // 否则 ROOT_SHELL（server uid=0）下自己的 newProcess 会因为无策略默认成 2000 而被降权。
+        val callingUid = getCallingUid()
+        val internalCaller = callingUid == OsUtils.getUid() ||
+                getCallingPid() == OsUtils.getPid() ||
+                checkCaller(callingUid)
+        val policy = if (internalCaller) null else configManager.findShellPolicy(callingUid)
+
+        // 【v1.6.4 · Shell API 授权管理】命令级校验（deniedCommands / allowRawShell）。
+        ShellCommandPolicy.verify(cmd, policy)?.let { reason ->
+            LOGGER.w("newProcess denied: uid=%d, %s", getCallingUid(), reason)
+            throw SecurityException("Permission Denial: " + reason)
+        }
+
+        // 【v1.6.5 · Root 执行 UID】外部客户端按策略里的 execUid 启动；
+        // 内部调用保持服务自身 uid（ROOT_SHELL 仍为 root，ADB 仍为 2000）。
+        val execUid = if (internalCaller) {
+            android.os.Process.myUid()
+        } else {
+            policy?.execUid ?: ShellClientPolicy.DEFAULT_EXEC_UID
+        }
         val process: Process?
         try {
-            process = Runtime.getRuntime().exec(cmd, env, if (dir != null) File(dir) else null)
+            process = ShellProcessLauncher.start(
+                cmd, env, dir, execUid,
+                helperPath = shellExecHelperPath()
+            )
         } catch (e: IOException) {
             throw IllegalStateException(e.message)
         }
@@ -636,6 +699,8 @@ open class AxeronService :
     }
 
     override fun getServerInfo(): ServerInfo {
+        // 【v1.6.5】补齐缺口：服务信息（版本 / uid / selinux）属于客户端 API，需要授权。
+        enforceCallingPermission("getServerInfo")
         return ServerInfo(
             VERSION_NAME,
             VERSION_CODE,
@@ -711,10 +776,8 @@ open class AxeronService :
         requestCode: Int,
         data: Bundle?
     ) {
-        if (!checkCaller(getCallingUid())) {
-            LOGGER.w("dispatchPermissionConfirmationResult called not from the manager package")
-            return
-        }
+        // 【v1.6.5】管理端专属：不再「非 manager 静默返回」，统一抛 SecurityException。
+        enforceManagerPermission("dispatchPermissionConfirmationResult")
 
         if (data == null) {
             return
@@ -766,6 +829,8 @@ open class AxeronService :
     }
 
     override fun attachApplication(application: IShizukuApplication?, args: Bundle?) {
+        // 协商类（NEGOTIATION）：未授权也必须能 attach，只受显式禁止约束。
+        enforceCallingPermission("attachApplication")
         if (application == null || args == null) {
             return
         }
@@ -857,14 +922,20 @@ open class AxeronService :
 
     @Throws(RemoteException::class)
     override fun dispatchPackageChanged(intent: Intent?) {
+        // 【v1.6.5】管理端专属入口。
+        enforceManagerPermission("dispatchPackageChanged")
     }
 
     override fun exit() {
+        // 【v1.6.5】先判定再动手：旧实现先 release() 再在 super.exit() 里校验，
+        // 非 manager 也能触发 release()。
+        enforceManagerPermission("exit")
         release()
         super.exit()
     }
 
     override fun getApplications(userId: Int): ParcelableListSlice<PackageInfo?> {
+        enforceCallingPermission("getApplications")
         val list = ArrayList<PackageInfo?>()
 
         val users: ArrayList<Int> = ArrayList()
@@ -934,6 +1005,42 @@ open class AxeronService :
         return super.onTransact(code, data, reply, flags)
     }
 
+    // ------------------------------------------------------------------
+    // 【v1.6.4 · Shell API 授权管理】策略读写（仅管理器可调用）
+    // ------------------------------------------------------------------
+
+    @Throws(RemoteException::class)
+    override fun setShellClientPolicy(json: String?) {
+        enforceManagerPermission("setShellClientPolicy")
+        val policy = ShellClientPolicy.fromJson(json)
+        if (policy == null || policy.uid < 0) {
+            LOGGER.w("setShellClientPolicy: invalid json")
+            throw IllegalArgumentException("invalid shell client policy")
+        }
+        // 无 root 的 server 拿不到 0/1000：照存策略，但执行时按 fail-closed 拒绝（不静默降级）。
+        if (policy.execUid != ShellClientPolicy.DEFAULT_EXEC_UID && Os.getuid() != 0) {
+            LOGGER.w(
+                "setShellClientPolicy: execUid=%d requested but server uid=%d is not root; calls will be denied",
+                policy.execUid,
+                Os.getuid()
+            )
+        }
+        configManager.updateShellPolicy(policy)
+        LOGGER.i("setShellClientPolicy: uid=%d granted=%b", policy.uid, policy.granted)
+    }
+
+    @Throws(RemoteException::class)
+    override fun getShellClientPolicy(uid: Int): String? {
+        enforceManagerPermission("getShellClientPolicy")
+        return configManager.findShellPolicy(uid)?.toJson()
+    }
+
+    @Throws(RemoteException::class)
+    override fun getShellClientPolicies(): String {
+        enforceManagerPermission("getShellClientPolicies")
+        return ShellClientPolicy.listToJson(configManager.allShellPolicies())
+    }
+
     @Synchronized
     private fun getFlagsForUidInternal(uid: Int, mask: Int): Int {
         val entry: AxeronConfig.PackageEntry? = configManager.find(uid)
@@ -944,19 +1051,15 @@ open class AxeronService :
     }
 
     override fun getFlagsForUid(uid: Int, mask: Int): Int {
-        if (!checkCaller(getCallingUid())) {
-            LOGGER.w("updateFlagsForUid is allowed to be called only from the manager")
-            return 0
-        }
+        // 【v1.6.5】管理端专属：非 manager 不再静默返回 0，统一抛 SecurityException。
+        enforceManagerPermission("getFlagsForUid")
         return getFlagsForUidInternal(uid, mask)
     }
 
     @Throws(RemoteException::class)
     override fun updateFlagsForUid(uid: Int, mask: Int, value: Int) {
-        if (!checkCaller(getCallingUid())) {
-            LOGGER.w("updateFlagsForUid is allowed to be called only from the manager")
-            return
-        }
+        // 【v1.6.5】管理端专属。
+        enforceManagerPermission("updateFlagsForUid")
 
         if ((mask and ConfigManager.MASK_PERMISSION) != 0) {
             val allowed = (value and ConfigManager.FLAG_ALLOWED) != 0

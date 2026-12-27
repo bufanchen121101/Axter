@@ -159,6 +159,9 @@ object LinkMountEngine {
      * 【修复】早先这里只查 manifest，**纯 settings 事务模块（只有 settings.list）
      * 会被判成 NO_PAYLOAD**，于是 restore / afterInstall / syncInstalled 都不会调
      * `mount` —— 模块装上了、目录也搬了，但值从来没被写进去，表现就是「挂载没生效」。
+     *
+     * 【1.6.0】`check` 还会刷新 auto 规则（无 manifest 的普通模块：扫脚本里的
+     * /storage 路径），HAS_PAYLOAD 一并包含 auto —— 无清单模块也能走 mount/unmount。
      */
     suspend fun hasPayload(dirId: String): Boolean {
         val out = runCatching { run("check", dirId).getOrNull() }.getOrNull() ?: return false

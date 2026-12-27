@@ -320,23 +320,35 @@
             </intent-filter>
         </receiver>
 
-        <!-- Device Owner 特权命令执行入口（app 进程内，uid 正确，可过 Dhizuku 校验） -->
+        <!--
+            【v1.6.0 · DO API 授权】第三方 App 的 DO API 导出入口。
+            所有调用先过 DoApiInvoker.check（非 DO → 403 / 命中禁止名单 → 403）再执行。
+        -->
+        <service
+            android:name=".owner.DoApiService"
+            android:exported="true"
+            tools:ignore="ExportedService">
+            <intent-filter>
+                <action android:name="frb.axeron.manager.action.EXEC_DO_API" />
+            </intent-filter>
+        </service>
+        <!--
+            【v1.6.0 · DO API 授权】旧的 DPM 执行入口（广播 / Service）已停用导出：
+            它们原先无鉴权即可触发 DeviceOwnerPrivilege.execute，会绕过禁止名单。
+            axeron-dpm 脚本自 v3 起走 ContentProvider(execDpm) 同步回传，不再依赖这两个组件。
+        -->
         <receiver
             android:name=".owner.DpmCommandReceiver"
             android:directBootAware="true"
             android:enabled="true"
-            android:exported="true"
-            tools:ignore="ExportedReceiver">
+            android:exported="false">
             <intent-filter>
                 <action android:name="frb.axeron.manager.action.EXEC_DPM" />
             </intent-filter>
         </receiver>
-
-        <!-- Device Owner 特权命令执行入口（Service 版，替代广播，规避部分设备的广播 skip 限制） -->
         <service
             android:name=".owner.DpmCommandService"
-            android:exported="true"
-            tools:ignore="ExportedService">
+            android:exported="false">
             <intent-filter>
                 <action android:name="frb.axeron.manager.action.EXEC_DPM" />
             </intent-filter>

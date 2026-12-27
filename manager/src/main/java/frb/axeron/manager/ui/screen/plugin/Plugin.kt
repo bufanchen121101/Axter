@@ -794,7 +794,31 @@ fun ExtraFilterSettings(
                     )
                 }
 
-                // 【1.5.0】LinkMount 挂载不稳定：UI 入口暂时隐藏（只隐藏入口，相关代码保留）。
+                // 【1.6.0】恢复 LinkMount 开关（1.5.0 曾整块隐藏入口，本次连同修复一起放出来）。
+                // 与 ShimMount 对称：ShimMount 开着时开关置灰，点击给提示（数据层同样会拒绝）。
+                if (linkMountSupported) {
+                    val linkBlockedByShim = shimMountOn && !linkMountOn
+                    SettingsItem(
+                        iconVector = Icons.Outlined.Link,
+                        label = "LinkMount",
+                        description = when {
+                            linkBlockedByShim -> "请先关闭 ShimMount，再打开 LinkMount"
+                            else -> "符号链接挂载：模块搬到挂载目录，原位留链接，卸载时逐项还原"
+                        },
+                        checked = linkMountOn,
+                        switchEnabled = !linkBlockedByShim,
+                        onSwitchChange = {
+                            if (linkBlockedByShim) scope.launch {
+                                snackBarHost.showSnackbar("请先关闭 ShimMount，再打开 LinkMount")
+                            } else onToggleLinkMount(it)
+                        },
+                        onClick = {
+                            if (linkBlockedByShim) scope.launch {
+                                snackBarHost.showSnackbar("请先关闭 ShimMount，再打开 LinkMount")
+                            }
+                        }
+                    )
+                }
 
                 SettingsItem(
                     label = stringResource(R.string.filter_settings),

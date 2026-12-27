@@ -9,7 +9,7 @@ on:
     inputs:
       flavor:
         # official = UI 主包（frb.axeron.manager）；
-        # manages  = 免 root 服务端壳（frb.axerond.manages / 15000 / 1.4.8.r349）；
+        # manages  = 免 root 服务端壳（frb.axerond.manages / 16000 / 1.4.8.r349）；
         # both     = 两个都编（设备上装的是哪个包，就用哪个）。
         description: 'Build flavor (official = UI 主包 / manages = 服务端壳 / both = 两个都编)'
         required: false
@@ -163,7 +163,7 @@ jobs:
           echo "$ORACLE_HOME/bin" >> $GITHUB_PATH
       # 按 workflow_dispatch 的 flavor 输入选择构建目标（默认 official，行为与改造前完全一致）。
       # official = UI 主包（frb.axeron.manager）；manages = 免 root 服务端壳
-      # （frb.axerond.manages / versionCode 15000 / 1.4.8.r349）；both = 两个都编。
+      # （frb.axerond.manages / versionCode 16000 / 1.4.8.r349）；both = 两个都编。
       # 官方默认 AI：v1.4.0 起改走中转站（动态日钥）——
       #   - AXKEY_PASS（访问密码）决定「官方默认 AI」是否可用；
       #   - OFFICIAL_AI_API_KEY 仅保留历史兼容（不再参与官方请求）。

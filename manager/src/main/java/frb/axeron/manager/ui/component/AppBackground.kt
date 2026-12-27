@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
  * 应用背景图层（设置 → 外观 → 自定义背景）。
  *
  * - 关闭或没有图片时**什么都不画**（`return`），不占任何绘制开销；
- * - 开启时：先把图片铺满（Crop），再压一层极淡色罩保证文字可读；
+ * - 开启时：背景显示清晰原图（Crop），再压一层按主题选择的色罩保证文字可读；
  * - 图片在 IO 线程解码一次（produceState 按路径缓存），不阻塞首帧。
  *
  * 挂载位置：AxActivity 内容层的最底部 —— 在页面 Scaffold 之下、底栏覆盖层之下，
@@ -37,7 +37,6 @@ fun AppBackgroundLayer(
     val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = path) {
         value = withContext(Dispatchers.IO) {
             runCatching {
-                // 只解码一次；图片在保存时已按屏幕比例裁剪并按屏幕宽度缩放，内存可控。
                 BitmapFactory.decodeFile(path)?.asImageBitmap()
             }.getOrNull()
         }

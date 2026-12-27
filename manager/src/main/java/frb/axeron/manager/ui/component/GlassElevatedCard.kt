@@ -4,19 +4,23 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.material3.CardColors
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CardElevation
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
-import frb.axeron.manager.ui.glass.blur
 import frb.axeron.manager.ui.glass.drawBackdrop
+import frb.axeron.manager.ui.glass.blur
 import frb.axeron.manager.ui.theme.LocalGlassBackdrop
 import frb.axeron.manager.ui.theme.LocalGlassEdgeEnabled
 import frb.axeron.manager.ui.theme.axPressScale
 
 /**
- * AxManagerD 的卡片外壳：与 Material3 的 `ElevatedCard` 同名、同参数（额外多一个 [withGlassEdge]），
- * 区别只有一处 —— 自动把 [glassEdge] 描边加到卡片自己的 modifier 上。
+ * AxManagerD 的卡片外壳：与 Material3 的 `ElevatedCard` 同名、同参数（额外多一个 [withGlassEdge]）。
+ *
+ * 自定义背景开启时，普通中性卡片从 [LocalGlassBackdrop] 采样背景并做实时毛玻璃模糊，
+ * 再叠 [glassEdge] 细描边；开销由用户确认接受。
+ * 有独立语义色的卡片（primaryContainer / errorContainer / 自定义颜色）保持原样，不加玻璃描边。
  *
  * 为什么要「同名包装」而不是逐个调用点手改：
  *  - 全工程有 34 处 `ElevatedCard(`，逐处手改容易漏、容易把 shape 对应错；
@@ -45,7 +49,11 @@ fun ElevatedCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     androidx.compose.material3.ElevatedCard(
-        modifier = if (withGlassEdge) modifier.cardGlass(shape).glassEdge(shape) else modifier,
+        modifier = if (shouldGlass(withGlassEdge, colors)) {
+            modifier.cardGlass(shape).glassEdge(shape)
+        } else {
+            modifier
+        },
         shape = shape,
         colors = colors,
         elevation = glassSurfaceElevation(elevation),
@@ -69,7 +77,11 @@ fun ElevatedCard(
         onClick = onClick,
         // 按下回弹：挂在最外层 modifier 上，只作用于绘制，不改任何尺寸与颜色。
         // enabled 为 false 的卡片会自动跳过，行为与原样一致。
-        modifier = (if (withGlassEdge) modifier.cardGlass(shape).glassEdge(shape) else modifier)
+        modifier = (if (shouldGlass(withGlassEdge, colors)) {
+            modifier.cardGlass(shape).glassEdge(shape)
+        } else {
+            modifier
+        })
             .axPressScale(enabled = enabled),
         enabled = enabled,
         shape = shape,
@@ -80,14 +92,7 @@ fun ElevatedCard(
 }
 
 /**
- * 卡片毛玻璃：把 [LocalGlassBackdrop]（背景图图层）按卡片形状采样进来并做轻微模糊，
- * 画在卡片自己的半透明白底**之下** →「薄白纱 + 磨砂」观感。
- *
- * 采样源由 `AxActivity` 提供：只有「自定义背景」开启且背景图可用时才非空；
- * 为 null 时本函数直接返回 `this`，**不产生任何绘制影响**（未开启时外观逐像素不变）。
- *
- * 模糊半径取 4dp（与示例页的默认档一致），只柔化卡片背后的背景细节，不碰卡片内容。
- * API 31 以下没有 RenderEffect，库内会跳过模糊，采样层仍会绘制（半透明玻璃观感），不会崩。
+ * 把背景层按当前卡片的屏幕位置采样进卡片形状，并做 56dp 毛玻璃模糊。
  */
 @Composable
 private fun Modifier.cardGlass(shape: Shape): Modifier {
@@ -95,12 +100,28 @@ private fun Modifier.cardGlass(shape: Shape): Modifier {
     return drawBackdrop(
         backdrop = backdrop,
         shape = { shape },
-        effects = { blur(4.dp.toPx()) },
-        // 不要液态玻璃那套边缘高光/投影：卡片只做「磨砂 + 细描边」
+        effects = { blur(56.dp.toPx()) },
         highlight = null,
         shadow = null,
         innerShadow = null,
     )
+}
+
+/**
+ * 只有使用当前「玻璃色板」中性表面色的卡片才加玻璃描边。
+ * 独立颜色（如激活状态卡的 primaryContainer、警告卡的 errorContainer）自动排除。
+ */
+@Composable
+private fun shouldGlass(withGlass: Boolean, colors: CardColors): Boolean {
+    if (!withGlass || !LocalGlassEdgeEnabled.current) return false
+    val scheme = MaterialTheme.colorScheme
+    val color = colors.containerColor
+    return color == scheme.surfaceVariant ||
+            color == scheme.surfaceContainerLowest ||
+            color == scheme.surfaceContainerLow ||
+            color == scheme.surfaceContainer ||
+            color == scheme.surfaceContainerHigh ||
+            color == scheme.surfaceContainerHighest
 }
 
 /**

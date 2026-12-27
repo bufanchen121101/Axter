@@ -1,5 +1,6 @@
 package frb.axeron.manager.ui.screen
 
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -104,6 +105,9 @@ import frb.axeron.manager.netmon.NetworkMonitorSettings
 import frb.axeron.manager.netmon.TrafficUsage
 import frb.axeron.manager.util.PrivilegeRouter
 import frb.axeron.manager.owner.DeviceOwnerExt
+import frb.axeron.manager.ui.component.DoApiManageDialog
+import frb.axeron.manager.ui.component.ShellApiManageDialog
+import frb.axeron.manager.ui.component.ShellExecUidDialog
 import frb.axeron.manager.ui.component.UseLifecycle
 import frb.axeron.manager.ui.viewmodel.AppsViewModel
 import frb.axeron.manager.ui.viewmodel.DhizukuPermissionViewModel
@@ -301,7 +305,9 @@ private fun PrivilegeListContent(
                             modifier = Modifier.weight(1f),
                             decorationBox = { innerTextField ->
                                 Box(contentAlignment = Alignment.CenterStart) {
-                                    if (viewModel.search.isEmpty()) {
+                                    // 【v1.6.2 修复】与 PrivilegeViewModel 的 trim 口径保持一致：
+                                    // 只有空白字符时也算「没搜索」，placeholder 照常显示。
+                                    if (viewModel.search.trim().isEmpty()) {
                                         Text(
                                             text = stringResource(R.string.search_label_apps),
                                             style = MaterialTheme.typography.bodyMedium,
@@ -625,6 +631,15 @@ private fun PrivilegeDetailMain(
     var clearingCache by remember { mutableStateOf(false) }
     // 编译应用：6 种编译方式的选择弹窗是否打开
     var showCompile by rememberSaveable { mutableStateOf(false) }
+    // 【v1.6.2 · 按软件 DO API 授权】「管理授权 API」弹窗（作用域 = 当前软件包名）
+    var showDoApiDialog by remember { mutableStateOf(false) }
+    // 【v1.6.4 · Shell API 授权管理】【v1.6.5】入口改成**ADB 模式也可见**：
+    // 旧判定 `selectedIdentity() != ADB` 正好把它在 ADB 模式下隐藏了，
+    // 而它要服务的正是 ADB（uid 2000）下调 Axeron / Shizuku 服务的那些软件。
+    val showShellApiEntry = true
+    var showShellApiDialog by remember { mutableStateOf(false) }
+    // 【v1.6.5 · Root 执行 UID】「授予 shell 权限」的属性，独立弹窗
+    var showShellExecUidDialog by remember { mutableStateOf(false) }
 
     Scaffold(
         // 【1.5.0】改成会避让悬浮胶囊底栏的宿主：原来这里贴在页面最底部，
@@ -693,6 +708,21 @@ private fun PrivilegeDetailMain(
                 SettingCard(
                     title = stringResource(R.string.privilege_user),
                     subtitle = stringResource(R.string.privilege_adb_desc),
+                    // 【v1.6.6】ADB（shell）API 管理入口并入「授予软件 ADB 权限」卡片：
+                    // 只占中间一小段可点文字，点它打开名单弹窗；点卡片其它区域仍是授予/撤销 ADB。
+                    middle = if (showShellApiEntry) {
+                        {
+                            Text(
+                                text = stringResource(R.string.shell_api_inline_entry),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showShellApiDialog = true }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
+                        }
+                    } else null,
                     onClick = {
                         if (app.isAdded) viewModel.revoke(uid) else viewModel.grant(uid)
                     },
@@ -702,6 +732,22 @@ private fun PrivilegeDetailMain(
                             // 整卡已经负责切换；开关只作为状态指示，
                             // 传 null 可避免「点开关」与「点整卡」各触发一次。
                             onCheckedChange = null,
+                        )
+                    },
+                )
+            }
+
+            // —— 【v1.6.5 · Root 执行 UID】授予 shell 权限的属性，独立于上面的 API 名单 ——
+            // 位置：同在「特权用户」开关卡下方；弹窗内非 root 时只能选 Shell (2000)。
+            item(key = "shell_exec_uid_entry") {
+                SettingCard(
+                    title = stringResource(R.string.shell_exec_uid_entry_title),
+                    subtitle = stringResource(R.string.shell_exec_uid_entry_desc),
+                    onClick = { showShellExecUidDialog = true },
+                    trailing = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
                         )
                     },
                 )
@@ -732,6 +778,23 @@ private fun PrivilegeDetailMain(
                 )
             }
 
+            // —— 【v1.6.2 · 按软件 DO API 授权】管理授权 API ——
+            // 位置：紧贴「所有者权限」开关正下方（同一个软件的授权配置区）。
+            // 语义：配置**这个软件**作为设备所有者调用方时，被允许/被禁止调用哪些 DO API；
+            // 名单按调用方包名（pkg）独立存储，弹窗内勾选 = 禁止该软件调用。
+            item(key = "do_api_entry") {
+                SettingCard(
+                    title = stringResource(R.string.do_api_manage_button),
+                    subtitle = stringResource(R.string.do_api_entry_desc),
+                    onClick = { showDoApiDialog = true },
+                    trailing = {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                            contentDescription = null,
+                        )
+                    },
+                )
+            }
             // 小节：软件管理（原「软件管理」入口 → 开关组 + 两个按钮）
             item(key = "app_manage_section") {
                 Text(
@@ -922,6 +985,48 @@ private fun PrivilegeDetailMain(
             appLabel = app.label,
             pkg = pkg,
             onDismiss = { showCompile = false },
+        )
+    }
+    // 【v1.6.2 · 按软件 DO API 授权】管理授权 API 弹窗（作用域 = 当前软件包名 pkg）
+    if (showDoApiDialog) {
+        val doApiSavedLabel = stringResource(R.string.do_api_saved)
+        DoApiManageDialog(
+            packageName = pkg,
+            onDismiss = { showDoApiDialog = false },
+            onConfirm = {
+                showDoApiDialog = false
+                Toast.makeText(context, doApiSavedLabel, Toast.LENGTH_SHORT).show()
+            },
+        )
+    }
+    // 【v1.6.4 · Shell API 授权管理】「自定义授予软件 shell 的 API」弹窗（作用域 = 当前软件 uid）
+    if (showShellApiDialog) {
+        val shellApiSavedLabel = stringResource(R.string.shell_api_saved)
+        ShellApiManageDialog(
+            uid = uid,
+            packages = setOf(pkg),
+            onDismiss = { showShellApiDialog = false },
+            onConfirm = { permissionMessage ->
+                showShellApiDialog = false
+                Toast.makeText(
+                    context,
+                    permissionMessage ?: shellApiSavedLabel,
+                    if (permissionMessage == null) Toast.LENGTH_SHORT else Toast.LENGTH_LONG
+                ).show()
+            },
+        )
+    }
+    // 【v1.6.5 · Root 执行 UID】独立弹窗（不再放在 API 名单弹窗里）
+    if (showShellExecUidDialog) {
+        val shellExecUidSavedLabel = stringResource(R.string.shell_exec_uid_saved)
+        ShellExecUidDialog(
+            uid = uid,
+            packages = setOf(pkg),
+            onDismiss = { showShellExecUidDialog = false },
+            onConfirm = {
+                showShellExecUidDialog = false
+                Toast.makeText(context, shellExecUidSavedLabel, Toast.LENGTH_SHORT).show()
+            },
         )
     }
 
@@ -1993,6 +2098,8 @@ private fun SettingCard(
     enabled: Boolean = true,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null,
+    /** 【v1.6.6】标题列与尾部开关之间的可选可点内容（如「调用API管理」）。 */
+    middle: (@Composable () -> Unit)? = null,
 ) {
     val modifier = Modifier
         .fillMaxWidth()
@@ -2017,6 +2124,10 @@ private fun SettingCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+            }
+            if (middle != null) {
+                Spacer(Modifier.width(8.dp))
+                middle()
             }
             if (trailing != null) {
                 Spacer(Modifier.width(8.dp))
